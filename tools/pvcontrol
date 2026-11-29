@@ -539,10 +539,19 @@ parse_containers_args() {
 	esac
 }
 
+devmode_hexbytes() {
+	# the small busybox od of the initramfs has no -A or -t, hexdump does the same there
+	if printf 'x' | od -An -v -tx1 >/dev/null 2>&1; then
+		od -An -v -tx1
+	else
+		hexdump -v -e '1/1 " %02x"'
+	fi
+}
+
 # percent-encode every byte that is not a plain url character, so a path or
 # value can hold spaces, # ? % & = and non-ASCII bytes
 devmode_urlencode() {
-	for devmode_hex in `printf '%s' "$1" | od -An -v -tx1`; do
+	for devmode_hex in `printf '%s' "$1" | devmode_hexbytes`; do
 		case "$devmode_hex" in
 		2d|2e|2f|5f|7e|3[0-9]|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])
 			printf "\\$(printf '%03o' "0x$devmode_hex")" ;;
