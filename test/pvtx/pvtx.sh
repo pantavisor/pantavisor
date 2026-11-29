@@ -807,6 +807,46 @@ test_abort_clears_transaction() {
 	rm -rf "${result}"
 }
 
+# test_commit_names: commit takes the same names pv-ctrl accepts. No
+# Pantavisor runs here, so a name pvtx accepts stops at the pv-ctrl
+# connection instead.
+commit_name() {
+	pvtx_null abort
+	pvtx_null begin empty
+	out="$(pvtx_app commit "${1}" 2>&1)"
+	case "${out}" in
+	*"failed to connect to pv-ctrl"*) echo accepted ;;
+	*) echo refused ;;
+	esac
+}
+
+test_commit_names() {
+	name="test_commit_names"
+	long="$(printf 'a%.0s' $(seq 1 65))"
+
+	for rev in locals/my-rev devmode/l/my-rev devmode/l/hub-15 \
+		devmode/r/15; do
+		if [ "$(commit_name "${rev}")" != accepted ]; then
+			err "commit refused ${rev}"
+			err "${name} [FAILED]"
+			exit 1
+		fi
+	done
+
+	for rev in my-rev devmode/l/ devmode/l/.hidden devmode/l/a/b \
+		devmode/r/abc devmode/x/1 locals/a/b "locals/${long}" \
+		"devmode/l/${long}" locals/identity-reset; do
+		if [ "$(commit_name "${rev}")" != refused ]; then
+			err "commit accepted ${rev}"
+			err "${name} [FAILED]"
+			exit 1
+		fi
+	done
+
+	pvtx_null abort
+	printf "%-50s %s\n" "${name}" "[OK]"
+}
+
 if [ -n "${PVTX_TEST_NAME}" ]; then
 	"${PVTX_TEST_NAME}"
 else
@@ -839,4 +879,5 @@ else
 	test_add_state_roundtrip
 	test_double_add_is_idempotent
 	test_abort_clears_transaction
+	test_commit_names
 fi

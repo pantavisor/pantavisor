@@ -700,69 +700,33 @@ int pv_storage_update_factory(const char *rev)
 
 bool pv_storage_is_revision_local(const char *rev)
 {
-	bool ret = false;
-	char *first = strchr(rev, '/');
-	char *last = strrchr(rev, '/');
+	const char *why = NULL;
 
-	size_t pre_len = strlen(PREFIX_LOCAL_REV);
-	size_t len = strlen(rev);
+	if (pv_revname_is_local(rev, &why))
+		return true;
 
-	if ((len > pre_len) && (len - pre_len > SIZE_LOCAL_REV)) {
-		pv_log(WARN, "revision name longer than %d", SIZE_LOCAL_REV);
-		goto out;
-	}
-
-	if (strncmp(rev, PREFIX_LOCAL_REV, pre_len)) {
+	if (why) {
+		pv_log(WARN, "bad local revision name '%s': %s", rev, why);
+	} else {
 		pv_log(INFO, "revision name does not start with %s",
 		       PREFIX_LOCAL_REV);
-		goto out;
 	}
 
-	if (!first || (first != last)) {
-		pv_log(WARN, "revision name contains more than one '/'");
-		goto out;
-	}
-
-	ret = true;
-out:
-	return ret;
+	return false;
 }
 
 bool pv_storage_is_revision_devmode(const char *rev)
 {
-	if (!rev)
-		return false;
+	const char *why = NULL;
 
-	size_t local_len = strlen(PREFIX_DEVMODE_LOCAL_REV);
-	size_t remote_len = strlen(PREFIX_DEVMODE_REMOTE_REV);
-	const char *suffix;
-	bool remote;
+	if (pv_revname_is_devmode(rev, &why))
+		return true;
 
-	if (!strncmp(rev, PREFIX_DEVMODE_LOCAL_REV, local_len)) {
-		suffix = rev + local_len;
-		remote = false;
-	} else if (!strncmp(rev, PREFIX_DEVMODE_REMOTE_REV, remote_len)) {
-		suffix = rev + remote_len;
-		remote = true;
-	} else {
-		return false;
+	if (why) {
+		pv_log(WARN, "%s: '%s'", why, rev);
 	}
 
-	size_t len = strlen(suffix);
-	if (!len || len > SIZE_LOCAL_REV || suffix[0] == '.' ||
-	    strchr(suffix, '/')) {
-		pv_log(WARN, "bad devmode revision name '%s'", rev);
-		return false;
-	}
-
-	// a devmode revision on top of a Hub revision names its number
-	if (remote && strspn(suffix, "0123456789") != len) {
-		pv_log(WARN, "devmode revision '%s' needs a revision number",
-		       rev);
-		return false;
-	}
-
-	return true;
+	return false;
 }
 
 bool pv_storage_is_devmode_change(const char *from, const char *to)

@@ -27,6 +27,7 @@
 #include <pvtx/txn.h>
 
 #include "utils/fs.h"
+#include "utils/revname.h"
 #include "pvtx_state.h"
 #include "pvtx_ctrl.h"
 #include "pvtx_buffer.h"
@@ -61,7 +62,6 @@
 #define PVTX_TXN_DST_RUNJS "bsp/run.json"
 #define PVTX_TXN_OBJ_EXP "^[0-9a-f]{64}$"
 #define PVTX_TXN_BUF_ENV "PVTX_OBJECT_BUF_SIZE"
-#define PVTX_TXN_LOCAL_REV_PREFIX "locals/"
 #define PVTX_TXN_BUF_MIN (512)
 #define PVTX_TXN_BUF_MAX (10485760)
 
@@ -589,7 +589,7 @@ static char *get_rev_name(const char *data, size_t len)
 	if (getrandom(&rand, sizeof(unsigned int), 0) == -1)
 		goto out;
 
-	int n = asprintf(&rev, "%spvtx-%jd-%s-%d", PVTX_TXN_LOCAL_REV_PREFIX,
+	int n = asprintf(&rev, "%spvtx-%jd-%s-%d", PREFIX_LOCAL_REV,
 			 (intmax_t)time(NULL), hash8, (rand % 1000));
 	if (n == -1)
 		rev = NULL;
@@ -1183,6 +1183,35 @@ int pv_pvtx_txn_abort(struct pv_pvtx_error *err)
 	return err->code;
 }
 
+static bool is_commit_name(const char *name, struct pv_pvtx_error *err)
+{
+	const char *why = NULL;
+
+	if (pv_revname_is_local(name, &why)) {
+		if (!strcmp(name, IDENTITY_RESET_LOCAL_REV)) {
+			pv_pvtx_error_set(err, -1,
+					  "revision name '%s' is reserved",
+					  name);
+			return false;
+		}
+		return true;
+	}
+
+	if (!why && pv_revname_is_devmode(name, &why))
+		return true;
+
+	if (why)
+		pv_pvtx_error_set(err, -1, "bad revision name '%s': %s", name,
+				  why);
+	else
+		pv_pvtx_error_set(err, -1,
+				  "revision names must start with '%s', '%s' "
+				  "or '%s'",
+				  PREFIX_LOCAL_REV, PREFIX_DEVMODE_LOCAL_REV,
+				  PREFIX_DEVMODE_REMOTE_REV);
+	return false;
+}
+
 char *pv_pvtx_txn_commit(const char *name, struct pv_pvtx_error *err)
 {
 	char *json = NULL;
@@ -1204,6 +1233,10 @@ char *pv_pvtx_txn_commit(const char *name, struct pv_pvtx_error *err)
 		goto out;
 	}
 
+	// same names pv-ctrl accepts for PUT /steps/<name>
+	if (name && name[0] && !is_commit_name(name, err))
+		goto out;
+
 	ctrl = pv_pvtx_ctrl_new(NULL, err);
 	if (!ctrl) {
 		pv_pvtx_error_prepend(
@@ -1221,20 +1254,10 @@ char *pv_pvtx_txn_commit(const char *name, struct pv_pvtx_error *err)
 		goto out;
 	}
 
-	// caller-supplied name used verbatim; else auto-generate
-	if (name && name[0]) {
-		if (strncmp(name, PVTX_TXN_LOCAL_REV_PREFIX,
-			    strlen(PVTX_TXN_LOCAL_REV_PREFIX))) {
-			pv_pvtx_error_set(
-				err, -1,
-				"local transaction names must start with '%s'",
-				PVTX_TXN_LOCAL_REV_PREFIX);
-			goto out;
-		}
+	if (name && name[0])
 		rev = strdup(name);
-	} else {
+	else
 		rev = get_rev_name(json, json_len);
-	}
 
 	if (!rev) {
 		pv_pvtx_error_set(err, -1, "couldn't build revision string");
@@ -1245,8 +1268,8 @@ char *pv_pvtx_txn_commit(const char *name, struct pv_pvtx_error *err)
 		pv_pvtx_error_set(
 			err, -1,
 			"failed to upload revision '%s' to Pantavisor "
-			"via pv-ctrl",
-			rev);
+			"via pv-ctrl: %s",
+			rev, ctrl->error.str);
 
 		free(rev);
 		rev = NULL;

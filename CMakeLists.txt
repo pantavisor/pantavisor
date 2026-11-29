@@ -372,6 +372,8 @@ add_executable(pantavisor
 			utils/pvsignals.h
 			utils/pvzlib.c
 			utils/pvzlib.h
+			utils/revname.c
+			utils/revname.h
 			utils/socket.c
 			utils/socket.h
 			utils/str.c
