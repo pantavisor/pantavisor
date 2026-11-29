@@ -662,6 +662,14 @@ add_executable(test-pv-tsh
 )
 target_link_libraries(test-pv-tsh)
 install(TARGETS test-pv-tsh DESTINATION bin)
+
+add_executable(test-pv-fs
+			utils/fs.test.c
+			utils/fs.c utils/fs.h
+			utils/tsh.c utils/tsh.h
+			utils/pvsignals.c utils/pvsignals.h
+)
+install(TARGETS test-pv-fs DESTINATION bin)
 ENDIF()
 
 enable_testing()

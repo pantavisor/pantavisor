@@ -755,3 +755,39 @@ int pv_fs_rename_safe_noatomic(const char *oldpath, const char *newpath)
 
 	return -1;
 }
+
+int pv_fs_link_replace(const char *src, const char *dst)
+{
+	struct stat sst, dst_st;
+	char tmp[PATH_MAX];
+	int n;
+
+	if (!link(src, dst))
+		return 0;
+	if (errno != EEXIST)
+		return -1;
+
+	if (stat(src, &sst) < 0)
+		return -1;
+	if (!lstat(dst, &dst_st) && dst_st.st_dev == sst.st_dev &&
+	    dst_st.st_ino == sst.st_ino)
+		return 0;
+
+	// link under a temporary name, then rename so dst is never missing
+	n = snprintf(tmp, sizeof(tmp), "%s.link-%d", dst, getpid());
+	if (n < 0 || (size_t)n >= sizeof(tmp)) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	unlink(tmp);
+	if (link(src, tmp) < 0)
+		return -1;
+	if (rename(tmp, dst) < 0) {
+		int err = errno;
+		unlink(tmp);
+		errno = err;
+		return -1;
+	}
+
+	return 1;
+}
