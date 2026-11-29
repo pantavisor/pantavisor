@@ -140,7 +140,7 @@ pvtx deploy <directory>
 | `add <file> \| -` | Add a JSON or tarball (`.json`, `.tar`, `.tar.gz`, `.tgz`, `.bz2`) to the current transaction. Use `-` to read from stdin. |
 | `remove <part>` | Remove a part from the revision. `part` can be a name (`nginx`), a signature path (`_sigs/nginx.json`), or a config path (`_config/nginx`). |
 | `abort` | Discard the current transaction and clean up state. |
-| `commit [name]` | Commit a remote transaction to pv-ctrl; prints the revision name. With `name`, uses it verbatim (e.g. `locals/my-rev`); otherwise generates `locals/pvtx-<timestamp>-<hash>-<rand>`. |
+| `commit [name]` | Commit a remote transaction to pv-ctrl; prints the revision name. With `name`, uses it verbatim; otherwise generates `locals/pvtx-<timestamp>-<hash>-<rand>`. `name` must be one pv-ctrl accepts: `locals/<name>`, `devmode/l/<name>` or `devmode/r/<number>` ([devmode revisions](../overview/devmode.md#install-a-devmode-revision-by-hand)), with `<name>` at most 64 characters and no `/`. `locals/identity-reset` is reserved. |
 | `show` | Print the current transaction state as JSON to stdout. |
 | `deploy <directory>` | Write a local transaction to disk (creates `.pvr/json`, `.pvr/config`, `bsp/run.json`). |
 
@@ -179,6 +179,13 @@ pvtx add /path/to/package.tar.gz
 pvtx remove nginx
 pvtx show
 pvtx commit
+
+# Remote transaction committed as the devmode revision of locals/my-rev
+pvcontrol steps get locals/my-rev > /tmp/base.json
+pvtx begin /tmp/base.json
+pvtx add /path/to/bsp.tgz
+pvtx commit devmode/l/my-rev
+pvcontrol cmd run devmode/l/my-rev
 
 # Local transaction: build a state on disk
 pvtx begin empty /tmp/objects

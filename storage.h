@@ -23,16 +23,11 @@
 #define PV_STORAGE_H
 
 #include "utils/list.h"
+#include "utils/revname.h"
 #include "state.h"
 
 #include <stdbool.h>
 #include <sys/types.h>
-
-#define PREFIX_LOCAL_REV "locals/"
-#define PREFIX_DEVMODE_LOCAL_REV "devmode/l/"
-#define PREFIX_DEVMODE_REMOTE_REV "devmode/r/"
-#define SIZE_LOCAL_REV 64
-#define IDENTITY_RESET_LOCAL_REV PREFIX_LOCAL_REV "identity-reset"
 
 struct pv_state;
 

@@ -255,9 +255,16 @@ static int cmd_help(int argc, char **argv)
 	printf("%-32s%s\n", " ",
 	       "Pantavisor via the pv-ctrl socket. Prints the revision name.");
 	printf("%-32s%s\n", " ",
-	       "With [name], uses it verbatim (e.g. \"locals/my-rev\");");
+	       "With [name], uses it verbatim. [name] must be one pv-ctrl");
 	printf("%-32s%s\n", " ",
-	       "otherwise generates locals/pvtx-<timestamp>-<hash>-<rand>.");
+	       "accepts: locals/<name>, devmode/l/<name> (the devmode");
+	printf("%-32s%s\n", " ",
+	       "revision of locals/<name>) or devmode/r/<number> (the");
+	printf("%-32s%s\n", " ",
+	       "devmode revision of Hub revision <number>); <name> is at");
+	printf("%-32s%s\n", " ",
+	       "most 64 characters with no '/'. Without [name], generates");
+	printf("%-32s%s\n", " ", "locals/pvtx-<timestamp>-<hash>-<rand>.");
 	printf("%-32s%s\n", " ",
 	       "Only valid for remote transactions (begun without [object]).");
 

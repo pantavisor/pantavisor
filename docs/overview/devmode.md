@@ -86,6 +86,17 @@ pvcontrol steps put /tmp/state.json devmode/r/12
 pvcontrol cmd run devmode/r/12
 ```
 
+To change the revision on the device first, build it with [pvtx](../tools/pantavisor-tools.md#pvtx) and commit it under the devmode name. Posting the same devmode name again keeps its inlay; remove the older devmode revision first (`pvcontrol steps rm`, it must not be running) to start without it:
+
+```bash
+pvcontrol steps get locals/my-rev > /tmp/base.json
+pvtx begin /tmp/base.json
+pvtx add /tmp/bsp.tgz
+pvcontrol steps rm devmode/l/my-rev
+pvtx commit devmode/l/my-rev
+pvcontrol cmd run devmode/l/my-rev
+```
+
 ## The inlay
 
 While a devmode revision runs, every container has a writable layer called the inlay. It sits in the root filesystem of the container directly below the container's own writable layer (the `lxc-overlay` upper):

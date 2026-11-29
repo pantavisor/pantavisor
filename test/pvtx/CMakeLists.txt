@@ -52,6 +52,7 @@ if(PANTAVISOR_PVTX)
         test_add_state_roundtrip
         test_double_add_is_idempotent
         test_abort_clears_transaction
+        test_commit_names
     )
 
     foreach(PVTX_TEST ${PVTX_TESTS})

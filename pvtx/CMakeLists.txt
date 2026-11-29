@@ -26,6 +26,7 @@ set(LIB_SRC
     ../utils/fs.c
     ../utils/tsh.c
     ../utils/pvsignals.c
+    ../utils/revname.c
 )
 
 set(EXEC_SRC src/pvtx.c)
