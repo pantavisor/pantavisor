@@ -70,6 +70,7 @@
 #include "log.h"
 
 #define UPDATE_PROGRESS_JSON_SIZE 4096
+#define COMMITMSG_JSON_SIZE 4096
 #define SHA256SUM_HEXA_SIZE 64
 #define SHA256SUM_BIN_SIZE 32
 
@@ -839,7 +840,7 @@ char *pv_storage_get_revisions_string()
 		// get revision progress
 		pv_paths_storage_trail_pv_file(path, PATH_MAX, r->path,
 					       PROGRESS_FNAME);
-		progress = pv_fs_file_load(path, 512);
+		progress = pv_fs_file_load(path, UPDATE_PROGRESS_JSON_SIZE);
 		if (!progress || !strlen(progress)) {
 			progress = calloc(3, sizeof(char));
 			sprintf(progress, "{}");
@@ -852,7 +853,7 @@ char *pv_storage_get_revisions_string()
 		// get revision commit message
 		pv_paths_storage_trail_pv_file(path, PATH_MAX, r->path,
 					       COMMITMSG_FNAME);
-		commitmsg = pv_fs_file_load(path, 512);
+		commitmsg = pv_fs_file_load(path, COMMITMSG_JSON_SIZE);
 		if (commitmsg)
 			esc_commitmsg =
 				pv_json_format(commitmsg, strlen(commitmsg));
