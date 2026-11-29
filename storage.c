@@ -989,6 +989,16 @@ void pv_storage_init_trail_pvr()
 		       strerror(errno));
 }
 
+static int _link_replace(const char *src, const char *dst)
+{
+	int r = pv_fs_link_replace(src, dst);
+
+	if (r > 0)
+		pv_log(INFO, "replaced stale file '%s' with link to '%s'", dst,
+		       src);
+	return r;
+}
+
 int pv_storage_link_trail_object(const char *id, const char *rev,
 				 const char *name)
 {
@@ -1009,8 +1019,8 @@ int pv_storage_link_trail_object(const char *id, const char *rev,
 			       strerror(errno));
 			return -1;
 		}
-	} else if (link(objpath, relpath) < 0) {
-		if (errno != EEXIST) {
+	} else {
+		if (_link_replace(objpath, relpath) < 0) {
 			pv_log(WARN, "unable to link: %s", strerror(errno));
 			return -1;
 		}
@@ -1099,8 +1109,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 		pv_paths_storage_trail_plat_file(src, PATH_MAX, s->rev, prefix,
 						 a->name);
 
-		pv_fs_path_remove(dst, false);
-		if (link(src, dst) < 0)
+		if (_link_replace(src, dst) < 0)
 			goto err;
 	}
 
@@ -1111,8 +1120,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 		pv_paths_storage_trail_plat_file(src, PATH_MAX, s->rev, prefix,
 						 s->bsp.img.std.initrd);
 
-		pv_fs_path_remove(dst, false);
-		if (link(src, dst) < 0)
+		if (_link_replace(src, dst) < 0)
 			goto err;
 
 		// kernel
@@ -1121,8 +1129,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 		pv_paths_storage_trail_plat_file(src, PATH_MAX, s->rev, prefix,
 						 s->bsp.img.std.kernel);
 
-		pv_fs_path_remove(dst, false);
-		if (link(src, dst) < 0)
+		if (_link_replace(src, dst) < 0)
 			goto err;
 
 		// fdt
@@ -1133,8 +1140,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 							 prefix,
 							 s->bsp.img.std.fdt);
 
-			pv_fs_path_remove(dst, false);
-			if (link(src, dst) < 0)
+			if (_link_replace(src, dst) < 0)
 				goto err;
 		}
 	} else if (s->bsp.img.ut.fit) {
@@ -1144,8 +1150,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 		pv_paths_storage_trail_plat_file(src, PATH_MAX, s->rev, prefix,
 						 s->bsp.img.ut.fit);
 
-		pv_fs_path_remove(dst, false);
-		if (link(src, dst) < 0)
+		if (_link_replace(src, dst) < 0)
 			goto err;
 	} else if (s->bsp.img.rpiab.bootimg) {
 		// rpiboot.img[.gz]
@@ -1163,8 +1168,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 		pv_log(DEBUG, "installing hardlink of platform file %s to %s",
 		       src, dst);
 
-		pv_fs_path_remove(dst, false);
-		if (link(src, dst) < 0)
+		if (_link_replace(src, dst) < 0)
 			goto err;
 	} else {
 		pv_log(ERROR,
