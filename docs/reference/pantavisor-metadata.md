@@ -27,6 +27,7 @@ This is the device metadata created by Pantavisor that will give you useful info
 | `pantavisor.cgroup.version` | `1` or `2` | cgroup version Pantavisor uses: `2` for `unified`, `1` for `hybrid` and `legacy` |
 | `pantavisor.cpumodel` | string | CPU model name |
 | `pantavisor.devmode` | string | name of the running [devmode](../overview/devmode.md) revision, for example `devmode/r/187`; the key only exists while devmode runs |
+| `pantavisor.devmode.allowed` | 0 or 1 | set from `PV_DEVMODE_ALLOWED`: `1` when [devmode](../overview/devmode.md) is allowed on the device, `0` otherwise; always present |
 | `pantavisor.dtmodel` | string | Device Tree model name |
 | `pantavisor.mode` | local or remote | [see operation modes](../overview/pantavisor-architecture.md#communication-with-the-outside-world) |
 | `pantavisor.revision` | string | during devmode the last committed revision, otherwise the running one: [revision number](../../meta-pantavisor/getting-started/develop/cli-tools/workflows.md) |
