@@ -160,7 +160,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 |------|-------------|------|
 | `local/logserver/devlog` | Per-container /dev/log with `PV_LOG_AUTO_DEVLOG=1`: capture, attribution, src sanitization, socket create/remove on stop/start, `dev-log` unset/true/false, a name too long for its log socket | ✓ |
 | `local/logserver/devlog-override` | Per-container `dev-log: true`/`false` in run.json with `PV_LOG_AUTO_DEVLOG=0` | ✓ |
-| `local/logserver/ingest` | Every protocol on a container's /dev/log and pv-ctrl-log, platform attribution, malformed input dropped without killing the log server | ✓ |
+| `local/logserver/ingest` | Every protocol on a container's /dev/log and pv-ctrl-log, platform attribution (legacy messages filed under their sender, path-like platforms never leave the log directory), malformed input dropped without killing the log server | ✓ |
 | `local/logserver/fd-lifecycle` | pv-fd-log console capture across restart/stop/start: no leaked fds, no spin on a closed fd | ✓ |
 | `local/logserver/capture-off` | `PV_LOG_CAPTURE=0`, `PV_LOG_LOGGERS=0`, `PV_LOG_CAPTURE_DMESG=0` | ✓ |
 | `local/logserver/capture-revision` | `PV_LOG_CAPTURE`/`PV_LOG_CAPTURE_DMESG` from OEM config follow non-reboot updates, off then on, log server not restarted | ✓ |

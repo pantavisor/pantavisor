@@ -21,7 +21,10 @@
 #  1. container /dev/log: RFC 5424, RFC 3164, JSON and key-value. The platform is
 #     the socket's owner, even when the payload names another container.
 #  2. pv-ctrl-log from inside the container: the same four, platform from cgroup.
-#  3. legacy binary: the platform is the message's own field, on either socket.
+#  3. legacy binary: the platform is the sender's on either socket, even when
+#     the message names another container or a path out of the log directory.
+#     Pantavisor may name the platform, but a path-like name is filed under
+#     unknown-platform, and no escape directory is ever created.
 #  4. pantavisor's own /dev/log and pv-ctrl-log, from the target itself.
 #  5. malformed input: each message is dropped, with a WARN when it matched a
 #     protocol and failed to parse, and a canary sent right after still lands,
@@ -86,6 +89,13 @@ send() {
 	pventer -c "$SENDER" "echo $b64 | base64 -d | $dest" > /dev/null 2>&1
 }
 
+# Send stdin from the target itself over pv-ctrl-log: the sender is Pantavisor
+send_pv() {
+	cat > "$TMP/pvmsg"
+	staged=$(pv_stage_file "$TMP/pvmsg") || return 1
+	pv_exec sh -c "nc -N -U -w1 '$RUNDIR/pv-ctrl-log' < '$staged'" > /dev/null 2>&1
+}
+
 # Wait until the singlefile output holds marker $1
 landed() { wait_for_status "pv_exec grep -qF -- '$1' '$SINGLE'" 0 "${2:-15}"; }
 
@@ -128,11 +138,16 @@ send_text dgram
 echo "== container pv-ctrl-log =="
 send_text stream
 
-echo "== legacy binary names its own platform =="
+echo "== legacy binary is filed under its sender =="
 for t in dgram stream; do
 	printf '4\000%s\000pvtest-legacy\000%s' "$OTHER" "legacy-$t-$RUN" | legacy 0 | send "$t"
-	report "legacy over $t" "legacy-$t-$RUN" "$OTHER" pvtest-legacy
+	report "legacy over $t" "legacy-$t-$RUN" "$SENDER" pvtest-legacy
+	printf '4\000../../escape-%s\000pvtest-escape\000%s' "$t-$RUN" "escape-$t-$RUN" | legacy 0 | send "$t"
+	report "legacy escape over $t" "escape-$t-$RUN" "$SENDER" pvtest-escape
 done
+printf '4\000../../escape-pv-%s\000pvtest-escape\000%s' "$RUN" "escape-pv-$RUN" | legacy 0 | send_pv
+report "legacy escape from pantavisor" "escape-pv-$RUN" unknown-platform pvtest-escape | sed "s/$RUN/RUN/"
+echo "escape directories created: $(yesno pv_exec sh -c "find '$RUNDIR' '${LOGROOT%/*}' -maxdepth 2 -name 'escape-*-$RUN' | grep -q .")"
 
 echo "== pantavisor's own sockets =="
 pv_exec logger -t pvtest-pvdevlog "pvdevlog-$RUN" > /dev/null 2>&1

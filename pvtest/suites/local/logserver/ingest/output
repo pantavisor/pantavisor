@@ -16,11 +16,18 @@ json: platform=pv-example-norole lvl=DEBUG src=pvtest-json
 json: filetree pv-example-norole/syslog/pvtest-json: yes
 key-value: platform=pv-example-norole lvl=INFO src=pvtest-kv
 key-value: filetree pv-example-norole/syslog/pvtest-kv: yes
-== legacy binary names its own platform ==
-legacy over dgram: platform=pv-example-app lvl=INFO src=pvtest-legacy
-legacy over dgram: filetree pv-example-app/syslog/pvtest-legacy: yes
-legacy over stream: platform=pv-example-app lvl=INFO src=pvtest-legacy
-legacy over stream: filetree pv-example-app/syslog/pvtest-legacy: yes
+== legacy binary is filed under its sender ==
+legacy over dgram: platform=pv-example-norole lvl=INFO src=pvtest-legacy
+legacy over dgram: filetree pv-example-norole/syslog/pvtest-legacy: yes
+legacy escape over dgram: platform=pv-example-norole lvl=INFO src=pvtest-escape
+legacy escape over dgram: filetree pv-example-norole/syslog/pvtest-escape: yes
+legacy over stream: platform=pv-example-norole lvl=INFO src=pvtest-legacy
+legacy over stream: filetree pv-example-norole/syslog/pvtest-legacy: yes
+legacy escape over stream: platform=pv-example-norole lvl=INFO src=pvtest-escape
+legacy escape over stream: filetree pv-example-norole/syslog/pvtest-escape: yes
+legacy escape from pantavisor: platform=../../escape-pv-RUN lvl=INFO src=pvtest-escape
+legacy escape from pantavisor: filetree unknown-platform/syslog/pvtest-escape: yes
+escape directories created: no
 == pantavisor's own sockets ==
 /dev/log: platform=pantavisor lvl=INFO src=pvtest-pvdevlog
 pv-ctrl-log: platform=pantavisor lvl=INFO src=pvtest-pvctrl
