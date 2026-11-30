@@ -27,6 +27,8 @@
 
 #include <stddef.h>
 
+#define PV_LS_PROTO_PV "_pv_"
+
 typedef enum {
 	LOG_PROTOCOL_LEGACY = 0,
 	LOG_PROTOCOL_UNKNOWN,

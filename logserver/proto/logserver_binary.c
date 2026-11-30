@@ -101,6 +101,11 @@ int pv_ls_bin_to_log(struct pv_ls_log_data *data, struct pv_ls_log *log)
 
 	if (log->code == LOG_PROTOCOL_LEGACY) {
 		ret = pv_ls_bin_parse_msg(msg, log);
+		// only Pantavisor may log on behalf of another platform
+		if (!ret && data->cgroup &&
+		    strcmp(data->cgroup, PV_LS_PROTO_PV))
+			ret = pv_ls_proto_set_platform_name(data->cgroup,
+							    log->plat);
 	} else if (log->code == LOG_PROTOCOL_CMD) {
 		log->data.buf = msg->buf;
 		log->data.len = msg->len;

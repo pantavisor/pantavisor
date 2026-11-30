@@ -34,6 +34,18 @@
 #include <stdio.h>
 
 #define PV_LS_MAIN_PLATFORM "pantavisor"
+#define PV_LS_UNKNOWN_PLATFORM "unknown-platform"
+
+static const char *pv_ls_filetree_get_plat(const struct pv_ls_log *log)
+{
+	const char *plat = log->plat;
+
+	if (!*plat || strchr(plat, '/') || !strcmp(plat, ".") ||
+	    !strcmp(plat, ".."))
+		return PV_LS_UNKNOWN_PLATFORM;
+
+	return plat;
+}
 
 static void pv_ls_filetree_get_src(const struct pv_ls_log *log, char *out)
 {
@@ -59,8 +71,8 @@ static void pv_ls_filetree_get_src(const struct pv_ls_log *log, char *out)
 		snprintf(out, PATH_MAX, "%s", src);
 }
 
-static int pv_ls_filetree_create_dir(const struct pv_ls_log *log, bool is_pv,
-				     char *path)
+static int pv_ls_filetree_create_dir(const struct pv_ls_log *log,
+				     const char *plat, bool is_pv, char *path)
 {
 	if (!log->running_rev) {
 		WARN_ONCE(
@@ -75,7 +87,7 @@ static int pv_ls_filetree_create_dir(const struct pv_ls_log *log, bool is_pv,
 		pv_ls_filetree_get_src(log, src);
 
 	char tmp_path[PATH_MAX] = { 0 };
-	pv_paths_pv_log_file(tmp_path, PATH_MAX, log->running_rev, log->plat,
+	pv_paths_pv_log_file(tmp_path, PATH_MAX, log->running_rev, plat,
 			     is_pv ? "pantavisor.log" : src);
 
 	char dir[PATH_MAX] = { 0 };
@@ -98,10 +110,11 @@ static int pv_ls_filetree_add_log(struct pv_ls_out *out,
 	if (log->lvl > pv_config_get_int(PV_LOG_LEVEL))
 		return 0;
 
-	bool is_pv = !strncmp(log->plat, PV_LS_MAIN_PLATFORM,
+	const char *plat = pv_ls_filetree_get_plat(log);
+	bool is_pv = !strncmp(plat, PV_LS_MAIN_PLATFORM,
 			      strlen(PV_LS_MAIN_PLATFORM));
 
-	if (pv_ls_filetree_create_dir(log, is_pv, out->last_log) != 0)
+	if (pv_ls_filetree_create_dir(log, plat, is_pv, out->last_log) != 0)
 		return -1;
 
 	int fd = pv_ls_utils_open_datafile(out->last_log, log);

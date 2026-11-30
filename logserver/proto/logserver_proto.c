@@ -29,7 +29,6 @@
 #include <stdbool.h>
 #include <string.h>
 
-#define PV_LS_PROTO_PV "_pv_"
 #define PV_LS_PROTO_MAIN_PLAT "pantavisor"
 #define PV_LS_PROTO_UNK_PLAT "unknown-platform"
 

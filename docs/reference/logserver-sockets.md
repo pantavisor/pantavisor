@@ -39,9 +39,9 @@ The platform is the folder name under the log directory.
 
 | Protocol | Received on | Platform |
 |----------|-------------|----------|
-| Legacy binary | any | The `platform` field of the message |
-| RFC 3164, RFC 5424, JSON, Key-Value | a container's `log.sock` | The container owning the socket |
-| RFC 3164, RFC 5424, JSON, Key-Value | Pantavisor's `/dev/log` | `pantavisor` |
+| Any | a container's `log.sock` | The container owning the socket |
+| Any | Pantavisor's `/dev/log` | `pantavisor` |
+| Legacy binary | `pv-ctrl-log` | The sender's container; the message's `platform` field if the sender is Pantavisor or its cgroup cannot be resolved |
 | RFC 3164, RFC 5424, JSON, Key-Value | `pv-ctrl-log` | The sender's cgroup; `unknown-platform` if it cannot be resolved |
 
 ## Log levels
@@ -89,7 +89,7 @@ struct pv_ls_msg {
 | `buf` part | Content |
 |------------|---------|
 | `level` | Legacy value from [Log levels](#log-levels), as a string (`"4"` for INFO) |
-| `platform` | Container name or `pantavisor` |
+| `platform` | Container name or `pantavisor`. Ignored in some cases, see [Platform attribution](#platform-attribution) |
 | `source` | Log source, e.g. a process or module name |
 | `data` | Message text |
 
@@ -253,7 +253,8 @@ reported with its progress.
 ### Filetree paths
 
 How `filetree` turns a message's `src` into a path under `<PV_LOG_DIR>/<revision>/<container>/`,
-for any protocol. Leading and trailing `/` are stripped first.
+for any protocol. Leading and trailing `/` are stripped first. A platform that is empty, `.`, `..`
+or contains `/` is filed as `unknown-platform`.
 
 | `src` after stripping | Stored at |
 |-----------------------|-----------|
