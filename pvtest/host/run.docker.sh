@@ -42,7 +42,10 @@ usage() {
 	echo "  -w, --work PATH       Instance workdir (default:"
 	echo "                        $PVTEST_INSTANCES_DIR/NAME)"
 	echo "  -e KEY=VALUE          Config on top of setup.config.env (repeatable)"
-	echo "  -P, --publish PORT    Publish the pvr endpoint (12368) on host PORT"
+	echo "  -p [ADDR:]HOST:CTR    Publish container port CTR on host (repeatable)"
+	echo "  -c, --cdi SPEC[=DEV]  Apply CDI spec device DEV (default: all), files at"
+	echo "                        /cdi/<kind>/ (repeatable)"
+	echo "  --nvidia              --cdi on a spec from nvidia-ctk cdi generate"
 	echo "  -t, --timeout SECS    Ready wait (default: 300)"
 	echo "  -V, --valgrind        Run Pantavisor with valgrind"
 	echo "  --hub URL             Hub the instance targets (default:"
@@ -58,6 +61,78 @@ _ctr() { printf 'pantavisor-appengine-%s-i-%s' "$USER" "$1"; }
 _label() { docker inspect -f "{{index .Config.Labels \"$2\"}}" "$(_ctr "$1")" 2>/dev/null; }
 
 _status() { docker inspect -f '{{.State.Status}}' "$(_ctr "$1")" 2>/dev/null; }
+
+# Print CDI spec $1 as JSON (YAML needs python3 with PyYAML)
+_cdi_json() {
+	jq -e . "$1" 2> /dev/null && return 0
+	python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])), sys.stdout)' "$1" 2> /dev/null && return 0
+	pvtest_log ERROR "CDI spec '$1' is neither JSON nor YAML that python3-yaml can read"
+	return 1
+}
+
+# Apply device $2 of CDI spec $1 into directory $3: device nodes to CDI_ARGS,
+# mounts copied to $3/<kind>/<containerPath>, env to $3/<kind>/env
+_cdi_apply() {
+	local spec="$1" dev="$2" dir="$3" json kind root f l
+	json=$(_cdi_json "$spec") || return 1
+	kind=$(jq -r '.kind // empty' <<< "$json")
+	case "$kind" in ""|*..*|/*) pvtest_log ERROR "CDI spec '$spec': bad kind '$kind'"; return 1 ;; esac
+	if ! jq -e --arg d "$dev" 'any(.devices[]?; .name == $d)' <<< "$json" > /dev/null; then
+		pvtest_log ERROR "CDI spec '$spec' has no device '$dev'"
+		return 1
+	fi
+	root="$dir/$kind"
+	mkdir -p "$root" || return 1
+	json=$(jq -c --arg d "$dev" '[.containerEdits // {}, (.devices[] | select(.name == $d) | .containerEdits // {})]' <<< "$json")
+	while IFS= read -r f; do
+		CDI_ARGS+=(--device "$f")
+	done < <(jq -r '.[].deviceNodes[]? | if .hostPath then "\(.hostPath):\(.path)" else .path end' <<< "$json" | sort -u)
+	while IFS=$'\t' read -r f l; do
+		if [ -d "$f" ] || [ -f "$f" ]; then
+			mkdir -p "$root/$(dirname "$l")" && cp -rL "$f" "$root/$l" || return 1
+		else
+			pvtest_log WARN "CDI $kind: skipping $f (not a file or directory)"
+		fi
+	done < <(jq -r '.[].mounts[]? | [.hostPath, .containerPath] | @tsv' <<< "$json")
+	jq -r '.[].env[]?' <<< "$json" >> "$root/env"
+	# NVIDIA's create-symlinks hook is the one hook we can replay: target::link
+	# ("nvidia-cdi-hook create-symlinks", or "nvidia-ctk hook create-symlinks" from older toolkits)
+	while IFS= read -r l; do
+		case "${l#*::}" in /dev/*) continue ;; esac
+		mkdir -p "$root/$(dirname "${l#*::}")" && ln -sfn "${l%%::*}" "$root/${l#*::}" || return 1
+	done < <(jq -r '.[].hooks[]?.args | select(any(.[]; . == "create-symlinks"))
+		| . as $a | range(2; length) | select($a[.] == "--link") | $a[. + 1]' <<< "$json")
+	while IFS= read -r l; do
+		pvtest_log WARN "CDI $kind: hook '$l' not applied"
+	done < <(jq -r '.[].hooks[]? | select(any(.args[]; . == "create-symlinks") | not) | "\(.hookName): \(.args | join(" "))"' <<< "$json")
+}
+
+# Rebuild $work/cdi from the --cdi specs ($1, "spec=device ...") and --nvidia ($2); sets CDI_ARGS.
+# Built aside and swapped in on success, so a failure keeps the previous copy.
+_cdi_prepare() {
+	local specs="$1" nvidia="$2" new="$work/cdi.new" s
+	CDI_ARGS=()
+	rm -rf "$new"
+	mkdir -p "$new" || return 1
+	if [ "$nvidia" = true ]; then
+		if ! command -v nvidia-ctk > /dev/null; then
+			pvtest_log ERROR "--nvidia needs nvidia-ctk (nvidia-container-toolkit)"
+			return 1
+		fi
+		if ! nvidia-ctk cdi generate --format=json --output="$work/nvidia.json.new" > /dev/null 2>&1; then
+			pvtest_log ERROR "nvidia-ctk cdi generate failed"
+			return 1
+		fi
+		mv "$work/nvidia.json.new" "$work/nvidia.json" || return 1
+		specs="$work/nvidia.json=all $specs"
+	fi
+	for s in $specs; do
+		_cdi_apply "${s%=*}" "${s##*=}" "$new" || { rm -rf "$new"; return 1; }
+	done
+	rm -rf "$work/cdi" && mv "$new" "$work/cdi" || return 1
+	CDI_ARGS+=(-v "$work/cdi":/cdi:ro)
+	pvtest_log INFO "cdi: $(cd "$work/cdi" && find . -mindepth 2 -maxdepth 2 -type d | sed 's|^\./||' | xargs), $(printf '%s\n' "${CDI_ARGS[@]}" | grep -c '^/dev') device nodes"
+}
 
 _ip() {
 	docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(_ctr "$1")" 2>/dev/null
@@ -202,8 +277,8 @@ _apply_usrmeta() {
 }
 
 cmd_up() {
-	local json= name= detach=false publish= timeout=300 valgrind=false hub_url= hub_explicit=false
-	local cli_env=""
+	local json= name= detach=false timeout=300 valgrind=false hub_url= hub_explicit=false
+	local cli_env="" nvidia=false ports=() cdi=""
 
 	if [ -n "$1" ] && [ "${1#-}" = "$1" ]; then
 		json="$1"
@@ -215,7 +290,17 @@ cmd_up() {
 			-N|--name) name="$2"; shift 2 ;;
 			-w|--work) work="$2"; shift 2 ;;
 			-e) cli_env="$cli_env $2"; shift 2 ;;
-			-P|--publish) publish="$2"; shift 2 ;;
+			-p) ports+=(-p "$2"); shift 2 ;;
+			--nvidia) nvidia=true; shift ;;
+			-c|--cdi)
+				case "$2" in *=*) ;; *) set -- "$1" "$2=all" "${@:3}" ;; esac
+				if [ ! -f "${2%=*}" ]; then
+					pvtest_log ERROR "CDI spec '${2%=*}' not found"
+					exit 1
+				fi
+				cdi="$cdi $(realpath "${2%=*}")=${2##*=}"
+				shift 2
+				;;
 			-t|--timeout) timeout="$2"; shift 2 ;;
 			-V|--valgrind) valgrind=true; shift ;;
 			--hub) hub_url="$2"; hub_explicit=true; shift 2 ;;
@@ -306,8 +391,11 @@ cmd_up() {
 		esac
 	done
 	[ -z "$conf" ] || env_args+=(-e "PV_APPENGINE_CONFIG=$conf")
-	local extra_args=()
-	[ -n "$publish" ] && extra_args+=(-p "$publish:12368")
+	local extra_args=("${ports[@]}")
+	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
+		_cdi_prepare "$cdi" "$nvidia" || { rm -rf "$work"; exit 1; }
+		extra_args+=("${CDI_ARGS[@]}")
+	fi
 	if [ "$valgrind" = true ]; then
 		mkdir -p "$work/valgrind"
 		extra_args+=(-v "$work/valgrind":/tmp/valgrind)
@@ -329,6 +417,8 @@ cmd_up() {
 		--label pvtest.work="$work" \
 		--label pvtest.rev="$rev" \
 		--label pvtest.loopidx="$idx" \
+		--label pvtest.nvidia="$nvidia" \
+		--label pvtest.cdi="${cdi# }" \
 		"${_AE_DOCKER_ARGS[@]}" \
 		-v "$work/storage":/var/pantavisor/storage \
 		-v "$work/seed":/usr/lib/pantavisor/pvtx.extra.d:ro \
@@ -379,6 +469,13 @@ cmd_start() {
 		exit 1
 	fi
 	setup_network0 || exit 1
+	# follow host driver and spec changes; device nodes stay as created
+	local nvidia cdi
+	nvidia=$(_label "$name" pvtest.nvidia)
+	cdi=$(_label "$name" pvtest.cdi)
+	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
+		_cdi_prepare "$cdi" "$nvidia" || exit 1
+	fi
 	docker start "$(_ctr "$name")" > /dev/null || exit 1
 	_follow "$name"
 	if [ "$detach" = false ]; then

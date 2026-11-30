@@ -81,7 +81,7 @@ You reach Pantavisor in two ways: `run.docker.sh` commands through `docker exec`
  │  ┌────────────────────┐         ┌──────────────────────────┐           │
  │  │  you, on the host  │──HTTP──►│  pantavisor-appengine    │           │
  │  │  pvr               │ :12368  │  pv-appengine (PID1)     │           │
- │  │                    │ (IP/-P) │  └─ pantavisor           │           │
+ │  │                    │ (IP/-p) │  └─ pantavisor           │           │
  │  │  run.docker.sh     │─docker─►│     ├─ pvr-sdk (LXC)     │           │
  │  │  exec / attach     │  exec   │     └─ sshd              │           │
  │  └────────────────────┘         └─────┬──────────────┬─────┘           │
