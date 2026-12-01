@@ -1,0 +1,39 @@
+#!/bin/sh
+#
+# xconnect rest identity headers.
+#
+# pv-example-rest-server provides "network-manager" (type rest) and answers
+# GET /info with the X-PV-Client and X-PV-Role it received (403 without
+# X-PV-Client). pv-example-rest-client requires it at
+# /run/pv/services/network-manager.sock with role "nm-client". The proxy
+# injects both headers into each connection's first request, replacing any
+# the consumer sent. The server answers HTTP/1.0 and closes the
+# connection, so every request here is a first request.
+
+SOCK="/run/pv/services/network-manager.sock"
+URL="http://localhost/info"
+
+rcurl() {
+	# Exec curl directly: under pventer a busybox "sh -c" wrapper swallows
+	# its stdout. pventer also re-splits arguments on spaces, so headers
+	# below carry no space after the colon.
+	pventer -c "pv-example-rest-client" curl -s -m 5 --unix-socket "$SOCK" "$@" 2>&1
+}
+
+identity() {
+	grep -o '"role": "[^"]*", "client": "[^"]*"'
+}
+
+# Wait for the server to listen and the link to be up.
+i=0
+while [ $i -lt 30 ]; do
+	rcurl "$URL" | grep -q '"status": "online"' && break
+	sleep 1
+	i=$((i + 1))
+done
+
+echo "== first request is tagged with the consumer and its role =="
+rcurl "$URL" | identity
+
+echo "== a forged X-PV-Client and X-PV-Role are replaced =="
+rcurl -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | identity

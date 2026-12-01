@@ -1,0 +1,4 @@
+== first request is tagged with the consumer and its role ==
+"role": "nm-client", "client": "pv-example-rest-client"
+== a forged X-PV-Client and X-PV-Role are replaced ==
+"role": "nm-client", "client": "pv-example-rest-client"

@@ -68,7 +68,7 @@ Containers that consume services define their requirements in `args.json` during
 | `type` | What is injected | Notes |
 |--------|------------------|-------|
 | `unix` | A proxied Unix domain socket | Supports FD passing (`SCM_RIGHTS`) and shared-memory handles |
-| `rest` | HTTP over a Unix socket | `X-PV-Client` and `X-PV-Role` headers are injected into the first request so the provider can identify the consumer |
+| `rest` | HTTP over a Unix socket | `X-PV-Client` (consumer container) and `X-PV-Role` (requested role) are injected into each connection's first request, replacing any the consumer sent; later requests on the connection are not tagged |
 | `dbus` | A policy-aware system-bus proxy | Role-based identity masquerading, see below |
 | `drm` | A DRM/KMS device node | |
 | `wayland` | A mediated Wayland socket | |

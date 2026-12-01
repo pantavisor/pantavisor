@@ -22,14 +22,114 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <event2/buffer.h>
 #include "../include/xconnect.h"
 #include "proxy_common.h"
 
 #define MODULE_NAME "pvx-rest"
+
+// Largest header block of a first request we buffer before giving up.
+#define REST_MAX_HEADERS (16 * 1024)
+
+struct rest_session {
+	struct pvx_proxy proxy; // first member: the shared teardown frees it all
+	char client[128];
+	char role[64];
+	int injected;
+};
+
+// Copy a header value to `dst`, refusing empty, oversized or multi-line ones.
+static int rest_header_value(char *dst, size_t size, const char *v)
+{
+	if (!v || !*v || strlen(v) >= size || strpbrk(v, "\r\n"))
+		return -1;
+	strcpy(dst, v);
+	return 0;
+}
+
+static int rest_is_identity_header(const char *line, size_t len)
+{
+	static const char *const names[] = { "X-PV-Client", "X-PV-Role" };
+
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		size_t n = strlen(names[i]);
+		if (len > n && line[n] == ':' &&
+		    !strncasecmp(line, names[i], n))
+			return 1;
+	}
+	return 0;
+}
+
+static void rest_write_headers(struct rest_session *s, const char *hdr,
+			       size_t len, struct evbuffer *out)
+{
+	const char *line = hdr;
+	const char *end = hdr + len;
+	int first = 1;
+
+	while (line < end) {
+		const char *eol = memchr(line, '\n', end - line);
+		size_t n =
+			eol ? (size_t)(eol - line) + 1 : (size_t)(end - line);
+
+		if (first || !rest_is_identity_header(line, n))
+			evbuffer_add(out, line, n);
+		if (first) {
+			evbuffer_add_printf(out, "X-PV-Client: %s\r\n",
+					    s->client);
+			if (*s->role)
+				evbuffer_add_printf(out, "X-PV-Role: %s\r\n",
+						    s->role);
+			first = 0;
+		}
+		line += n;
+	}
+}
+
+static void rest_client_read_cb(struct bufferevent *bev, void *ctx)
+{
+	struct rest_session *s = ctx;
+	struct evbuffer *in = bufferevent_get_input(bev);
+	struct evbuffer *out = bufferevent_get_output(s->proxy.be_provider);
+	struct evbuffer_ptr eoh;
+	size_t hlen;
+	char *hdr;
+
+	if (s->injected) {
+		pvx_proxy_read_cb(bev, ctx);
+		return;
+	}
+
+	eoh = evbuffer_search(in, "\r\n\r\n", 4, NULL);
+	if (eoh.pos < 0) {
+		if (evbuffer_get_length(in) > REST_MAX_HEADERS) {
+			fprintf(stderr,
+				"%s: %s sent no header block, closing\n",
+				MODULE_NAME, s->client);
+			pvx_proxy_free(&s->proxy);
+		}
+		return;
+	}
+
+	hlen = (size_t)eoh.pos + 2; // keep the request's last header's CRLF
+	hdr = malloc(hlen);
+	if (!hdr) {
+		pvx_proxy_free(&s->proxy);
+		return;
+	}
+	evbuffer_remove(in, hdr, hlen);
+	rest_write_headers(s, hdr, hlen, out);
+	free(hdr);
+	s->injected = 1;
+
+	// The empty line and anything after it (body, next requests) as is.
+	pvx_proxy_read_cb(bev, ctx);
+}
 
 static void rest_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 			   struct sockaddr *address, int socklen, void *arg)
@@ -63,12 +163,23 @@ static void rest_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 		provider_path[sizeof(provider_path) - 1] = '\0';
 	}
 
-	struct pvx_proxy *p = calloc(1, sizeof(*p));
-	if (!p) {
+	struct rest_session *s = calloc(1, sizeof(*s));
+	if (!s) {
 		fprintf(stderr, "Could not allocate REST proxy session\n");
 		close(fd);
 		return;
 	}
+	if (rest_header_value(s->client, sizeof(s->client), link->consumer)) {
+		fprintf(stderr,
+			"%s: no usable consumer name for %s, refusing\n",
+			MODULE_NAME, link->name);
+		free(s);
+		close(fd);
+		return;
+	}
+	if (rest_header_value(s->role, sizeof(s->role), link->role))
+		s->role[0] = '\0';
+	struct pvx_proxy *p = &s->proxy;
 
 	// DEFER_CALLBACKS keeps bufferevent_socket_connect() from invoking our
 	// event callback re-entrantly on an immediate connect failure (which
@@ -80,7 +191,7 @@ static void rest_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 		base, -1, BEV_OPT_CLOSE_ON_FREE | BEV_OPT_DEFER_CALLBACKS);
 
 	// Register callbacks before connecting so a deferred error is handled.
-	bufferevent_setcb(p->be_client, pvx_proxy_read_cb, NULL,
+	bufferevent_setcb(p->be_client, rest_client_read_cb, NULL,
 			  pvx_proxy_event_cb, p);
 	bufferevent_setcb(p->be_provider, pvx_proxy_read_cb, NULL,
 			  pvx_proxy_event_cb, p);
