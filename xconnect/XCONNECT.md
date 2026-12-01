@@ -98,7 +98,7 @@ A container requests access to services in its `run.json` manifest. These are re
 
 ### REST
 - **Mechanism**: Identity-injected HTTP over UDS.
-- **Injection**: Injects `X-PV-Client` and `X-PV-Role` headers into the first request.
+- **Injection**: Injects `X-PV-Client` (consumer container name) and `X-PV-Role` (the role it requested) into the first request of each connection, and drops any copy of those headers the consumer sent. Later requests on a kept-alive connection pass untagged, so a provider that trusts the identity answers one request per connection.
 
 ### D-Bus
 - **Mechanism**: Role-aware proxy for the system bus.
