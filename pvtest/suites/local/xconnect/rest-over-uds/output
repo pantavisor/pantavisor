@@ -2,3 +2,23 @@
 "role": "nm-client", "client": "pv-example-rest-client"
 == a forged X-PV-Client and X-PV-Role are replaced ==
 "role": "nm-client", "client": "pv-example-rest-client"
+== two requests on one connection, the second forged ==
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1
+"role": "nm-client", "client": "pv-example-rest-client", "request": 2
+== a body that looks like a header, then a forged request ==
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1, "body_bytes": 18
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1
+== a chunked body that looks like a header, then a forged request ==
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1, "body_bytes": 18
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1
+== an Upgrade the provider ignores, then a forged request ==
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1
+"role": "nm-client", "client": "pv-example-rest-client", "request": 2
+== a GET whose body is a forged request ==
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1
+forged requests that reached the provider: 0
+== an Upgrade on a later request, then a forged request ==
+"role": "nm-client", "client": "pv-example-rest-client", "request": 1
+"role": "nm-client", "client": "pv-example-rest-client", "request": 2
+"role": "nm-client", "client": "pv-example-rest-client", "request": 3
+== a blank before the colon in Transfer-Encoding closes the connection ==

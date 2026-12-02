@@ -98,7 +98,7 @@ A container requests access to services in its `run.json` manifest. These are re
 
 ### REST
 - **Mechanism**: Identity-injected HTTP over UDS.
-- **Injection**: Injects `X-PV-Client` (consumer container name) and `X-PV-Role` (the role it requested) into the first request of each connection, and drops any copy of those headers the consumer sent. Later requests on a kept-alive connection pass untagged, so a provider that trusts the identity answers one request per connection.
+- **Injection**: Injects `X-PV-Client` (consumer container name) and `X-PV-Role` (the role it requested) into every request, including each request on a kept-alive connection, and drops any copy of those headers the consumer sent. The proxy follows each request's body (`Content-Length` or chunked) to find where the next one starts, and closes the connection when it cannot tell. A request with a body gets `Connection: close`, so a provider that does not read the body cannot take it for the next request. After an `Upgrade` or `CONNECT` request the proxy waits for the provider's answer and passes the rest of the connection through only after a `101` (a `2xx` for `CONNECT`). A blank before the colon in a header name closes the connection.
 
 ### D-Bus
 - **Mechanism**: Role-aware proxy for the system bus.

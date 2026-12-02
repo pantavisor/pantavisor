@@ -99,6 +99,12 @@ void pvx_proxy_read_cb(struct bufferevent *bev, void *ctx)
 		proxy_bump_linger(p);
 }
 
+void pvx_proxy_touch(struct pvx_proxy *p)
+{
+	if (p->linger)
+		proxy_bump_linger(p);
+}
+
 void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx)
 {
 	struct pvx_proxy *p = ctx;

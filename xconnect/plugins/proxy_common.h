@@ -57,6 +57,9 @@ struct bufferevent *pvx_proxy_peer(const struct pvx_proxy *p,
 /* Default read callback: splice all input from `bev` to its peer's output. */
 void pvx_proxy_read_cb(struct bufferevent *bev, void *ctx);
 
+/* Count the session as active: restarts the idle timer of a half-open one. */
+void pvx_proxy_touch(struct pvx_proxy *p);
+
 /* Shared event callback: drives the lifecycle described above. */
 void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx);
 

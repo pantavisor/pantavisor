@@ -6,9 +6,12 @@
 # GET /info with the X-PV-Client and X-PV-Role it received (403 without
 # X-PV-Client). pv-example-rest-client requires it at
 # /run/pv/services/network-manager.sock with role "nm-client". The proxy
-# injects both headers into each connection's first request, replacing any
-# the consumer sent. The server answers HTTP/1.0 and closes the
-# connection, so every request here is a first request.
+# injects both headers into every request, replacing any the consumer sent,
+# and closes the connection after a request with a body (a provider that does
+# not read the body would take it for the next request).
+# The server answers HTTP/1.1 and keeps the connection open, and counts the
+# requests it has seen on it ("request"), so a forged header on a second
+# request, after a body of either kind, shows up if the proxy lets it through.
 
 SOCK="/run/pv/services/network-manager.sock"
 URL="http://localhost/info"
@@ -24,6 +27,21 @@ identity() {
 	grep -o '"role": "[^"]*", "client": "[^"]*"'
 }
 
+# The identity, the request number on the connection and, for a POST, the
+# size of the body the server read.
+numbered() {
+	grep -o '"role": "[^"]*", "client": "[^"]*", "request": [0-9]*\(, "body_bytes": [0-9]*\)\?'
+}
+
+# How many requests the provider has received as "forged" so far.
+forged_count() {
+	rcurl "http://localhost/forged" | grep -o '"forged_requests": [0-9]*' | grep -o '[0-9]*$'
+}
+
+# Options each curl request needs; --next starts a new request that reuses
+# the connection but forgets its options.
+CO="-s -m 5 --unix-socket $SOCK"
+
 # Wait for the server to listen and the link to be up.
 i=0
 while [ $i -lt 30 ]; do
@@ -37,3 +55,33 @@ rcurl "$URL" | identity
 
 echo "== a forged X-PV-Client and X-PV-Role are replaced =="
 rcurl -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | identity
+
+echo "== two requests on one connection, the second forged =="
+rcurl $CO "$URL" --next $CO -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | numbered
+
+echo "== a body that looks like a header, then a forged request =="
+rcurl $CO -X POST --data-binary "X-PV-Client:forged" "$URL" --next $CO -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | numbered
+
+echo "== a chunked body that looks like a header, then a forged request =="
+rcurl $CO -X POST -H "Transfer-Encoding:chunked" --data-binary "X-PV-Client:forged" "$URL" --next $CO -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | numbered
+
+# The proxy holds the consumer until the provider answers an Upgrade request;
+# this provider ignores it, so the connection stays HTTP.
+echo "== an Upgrade the provider ignores, then a forged request =="
+rcurl $CO -H "Upgrade:x" "$URL" --next $CO -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | numbered
+
+# The provider does not read the body of a GET, so it would take the forged
+# request inside it for the next request on the connection.
+echo "== a GET whose body is a forged request =="
+before=$(forged_count)
+rcurl $CO -X GET --data-binary "@/usr/share/pv-rest-client/forged-request" "$URL" | numbered
+sleep 1
+echo "forged requests that reached the provider: $(($(forged_count) - before))"
+
+# Only the first request of a connection may switch protocols.
+echo "== an Upgrade on a later request, then a forged request =="
+rcurl $CO "$URL" --next $CO -H "Upgrade:x" "$URL" --next $CO -H "X-PV-Client:forged" -H "X-PV-Role:admin" "$URL" | numbered
+
+# Servers disagree on a blank before the colon, so the proxy must not guess.
+echo "== a blank before the colon in Transfer-Encoding closes the connection =="
+rcurl $CO -H "@/usr/share/pv-rest-client/blank-before-colon" "$URL" | numbered
