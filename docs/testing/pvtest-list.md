@@ -112,7 +112,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 | Test | Description | Done |
 |------|-------------|------|
 | `local/xconnect/unix-sockets` | Unix Sockets (UDS proxying) | |
-| `local/xconnect/rest-over-uds` | REST-over-UDS: `X-PV-Client` and `X-PV-Role` injected into a connection's first request, forged ones replaced | |
+| `local/xconnect/rest-over-uds` | REST-over-UDS: `X-PV-Client` and `X-PV-Role` injected into every request, also on a kept-alive connection and after request bodies, forged ones replaced | |
 | `local/xconnect/dbus` | D-Bus (Policy mediation) | |
 | `local/xconnect/drm` | DRM (Graphics node injection) | |
 | `local/xconnect/wayland` | Wayland (Isolated UI rendering) | |
