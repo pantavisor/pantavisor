@@ -61,6 +61,10 @@ find the libraries: NVIDIA's CUDA images already have `/usr/local/nvidia/lib` on
 `LD_LIBRARY_PATH`, other images need it set. Variables the spec sets are in
 `/cdi/<kind>/env`, to add to the container's environment.
 
+A device node with a `by-path` link on the host, such as `/dev/dri/cardN`, is found through that
+link on every `start`, so the instance still starts when a host boot renumbers it. Inside the
+instance the node keeps the path it had at `up`.
+
 ## Writing a setup json
 
 Start from the `templates/run.docker.json` template. Tarball paths are relative to the

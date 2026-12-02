@@ -70,6 +70,16 @@ _cdi_json() {
 	return 1
 }
 
+_stable_dev() {
+	local l s
+	for l in "$(dirname "$1")"/by-path/*; do
+		[ "$(readlink -f "$l")" = "$1" ] || continue
+		s="$work/dev/$(basename "$l" | tr ':' '_')"
+		mkdir -p "$work/dev" && ln -sfn "$l" "$s" && { echo "$s"; return; }
+	done
+	echo "$1"
+}
+
 # Apply device $2 of CDI spec $1 into directory $3: device nodes to CDI_ARGS,
 # mounts copied to $3/<kind>/<containerPath>, env to $3/<kind>/env
 _cdi_apply() {
@@ -84,9 +94,9 @@ _cdi_apply() {
 	root="$dir/$kind"
 	mkdir -p "$root" || return 1
 	json=$(jq -c --arg d "$dev" '[.containerEdits // {}, (.devices[] | select(.name == $d) | .containerEdits // {})]' <<< "$json")
-	while IFS= read -r f; do
-		CDI_ARGS+=(--device "$f")
-	done < <(jq -r '.[].deviceNodes[]? | if .hostPath then "\(.hostPath):\(.path)" else .path end' <<< "$json" | sort -u)
+	while IFS=$'\t' read -r f l; do
+		CDI_ARGS+=(--device "$(_stable_dev "$f"):$l")
+	done < <(jq -r '.[].deviceNodes[]? | [.hostPath // .path, .path] | @tsv' <<< "$json" | sort -u)
 	while IFS=$'\t' read -r f l; do
 		if [ -d "$f" ] || [ -f "$f" ]; then
 			mkdir -p "$root/$(dirname "$l")" && cp -rL "$f" "$root/$l" || return 1
@@ -131,7 +141,7 @@ _cdi_prepare() {
 	done
 	rm -rf "$work/cdi" && mv "$new" "$work/cdi" || return 1
 	CDI_ARGS+=(-v "$work/cdi":/cdi:ro)
-	pvtest_log INFO "cdi: $(cd "$work/cdi" && find . -mindepth 2 -maxdepth 2 -type d | sed 's|^\./||' | xargs), $(printf '%s\n' "${CDI_ARGS[@]}" | grep -c '^/dev') device nodes"
+	pvtest_log INFO "cdi: $(cd "$work/cdi" && find . -mindepth 2 -maxdepth 2 -type d | sed 's|^\./||' | xargs), $(printf '%s\n' "${CDI_ARGS[@]}" | grep -cx -- --device) device nodes"
 }
 
 _ip() {
