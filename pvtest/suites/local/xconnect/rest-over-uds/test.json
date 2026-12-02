@@ -1,6 +1,6 @@
 {
 	"#spec": "pv-test@1",
-	"description": "xconnect rest: X-PV-Client and X-PV-Role injected into each connection's first request, replacing forged ones",
+	"description": "xconnect rest: X-PV-Client and X-PV-Role injected into every request of a kept-alive connection, after a Content-Length or chunked body too, replacing forged ones",
 	"setup": {
 		"config": {
 			"env": "PV_CONTROL_REMOTE=0",
