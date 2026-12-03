@@ -140,6 +140,8 @@ EFI/pantavisor/pv.efi
 pv_rev
 ```
 
+The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost.
+
 To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that did not boot, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error).
 
 Pantavisor creates its `Boot####` entries, `Pantavisor A` and `Pantavisor B`, when they are missing. It knows which partition booted from the `LoaderDevicePartUUID` EFI variable, so the UKI stub must set it, as [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) does.

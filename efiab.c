@@ -41,6 +41,7 @@
 #include <errno.h> // IWYU pragma: keep
 #include <linux/limits.h>
 #include <sys/stat.h>
+#include <sys/reboot.h>
 
 #define MODULE_NAME "efiab"
 #define pv_log(level, msg, ...)                                                \
@@ -49,6 +50,7 @@
 #include "log.h"
 
 #define PV_EFIAB_UKI_NAME "pantavisor.efi"
+#define PV_EFIAB_COMMITTED_NAME "pv_committed"
 
 struct pv_efiab {
 	struct pv_efi_esp esp_a;
@@ -172,10 +174,11 @@ static char *pv_efiab_sha_from_state(struct pv_state *state)
 	return obj ? obj->id : NULL;
 }
 
-static int pv_efiab_slot_write_rev(struct pv_efi_esp *esp, const char *rev)
+static int pv_efiab_slot_write_rev(struct pv_efi_esp *esp, const char *name,
+				   const char *rev)
 {
 	char path[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(path, sizeof(path), "%s/pv_rev", esp->mount);
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, name);
 
 	if (pv_efi_esp_mount(esp, true) != 0)
 		return -1;
@@ -188,11 +191,44 @@ static int pv_efiab_slot_write_rev(struct pv_efi_esp *esp, const char *rev)
 		return -1;
 	}
 
-	// if umount fails it has it own log, no error is propagated
-	// because the file was written.
 	pv_efi_esp_umount(esp);
 
 	return 0;
+}
+
+static int pv_efiab_slot_remove(struct pv_efi_esp *esp, const char *name)
+{
+	char path[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, name);
+
+	if (pv_efi_esp_mount(esp, true) != 0)
+		return -1;
+
+	int ret = 0;
+	if (pv_fs_path_remove(path, false) != 0 && errno != ENOENT) {
+		pv_log(DEBUG, "couldn't remove %s (slot %c): %s", path,
+		       pv_efi_slot_to_char(esp->slot), strerror(errno));
+		ret = -1;
+	}
+
+	pv_efi_esp_umount(esp);
+
+	return ret;
+}
+
+static bool pv_efiab_slot_has(struct pv_efi_esp *esp, const char *name)
+{
+	char path[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, name);
+
+	if (pv_efi_esp_mount(esp, false) != 0)
+		return false;
+
+	bool ret = pv_fs_path_exist(path);
+
+	pv_efi_esp_umount(esp);
+
+	return ret;
 }
 
 static bool pv_efiab_uki_equals(const char *cur_path, const char *new_path,
@@ -308,7 +344,7 @@ int pv_efiab_install_update(char *rev)
 	if (pv_efiab_slot_write_uki(efiab.inactive, rev, new) != 0)
 		return -1;
 
-	if (pv_efiab_slot_write_rev(efiab.inactive, rev) != 0)
+	if (pv_efiab_slot_write_rev(efiab.inactive, "pv_rev", rev) != 0)
 		return -1;
 
 	if (pv_efi_var_write("pv_try", PV_NS, rev, strlen(rev)) < 0)
@@ -408,6 +444,21 @@ static int pv_efiab_bootorder_update(const uint8_t *data, ssize_t len)
 	return ret < 0 ? -1 : 0;
 }
 
+static void pv_efiab_move_marker()
+{
+	// a power cut in between leaves no marker, never two.
+	if (pv_efiab_slot_remove(efiab.inactive, PV_EFIAB_COMMITTED_NAME) != 0)
+		goto err;
+	if (pv_efiab_slot_write_rev(efiab.active, PV_EFIAB_COMMITTED_NAME,
+				    "") != 0)
+		goto err;
+
+	return;
+err:
+	pv_log(WARN, "couldn't move the committed marker to slot %c",
+	       pv_efi_slot_to_char(efiab.active->slot));
+}
+
 int pv_efiab_commit_update()
 {
 	int ret = -1;
@@ -437,6 +488,10 @@ out:
 			pv_log(DEBUG, "couldn't remove BootNext");
 	}
 
+	// move the committed marker to the active ESP
+	if (ret == 0)
+		pv_efiab_move_marker();
+
 	return ret;
 }
 
@@ -464,6 +519,55 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 	char slot = pv_efi_slot_to_char(efiab.active->slot);
 
 	bool trying = pv_try && *pv_try;
+
+	// no pv_rev EFI variable: factory boot, or the variables were lost
+	// (NVRAM reset) and the firmware booted its fallback, maybe from the
+	// wrong slot. The marker tells which ESP holds the committed revision.
+	char *nv_rev = pv_efiab_get_env_key("pv_rev");
+	bool lost = !nv_rev;
+	free(nv_rev);
+
+	struct pv_efi_esp *good = NULL;
+	if (lost) {
+		if (pv_efiab_slot_has(efiab.active, PV_EFIAB_COMMITTED_NAME))
+			good = efiab.active;
+		else if (pv_efiab_slot_has(efiab.inactive,
+					   PV_EFIAB_COMMITTED_NAME))
+			good = efiab.inactive;
+	}
+
+	// no marker: factory boot or interrupted commit, keep going below
+	if (good && *good->rev) {
+		pv_log(WARN,
+		       "EFI variables lost, restoring revision %s on slot %c",
+		       good->rev, pv_efi_slot_to_char(good->slot));
+
+		if (pv_efi_var_write("pv_rev", PV_NS, good->rev,
+				     strlen(good->rev)) < 0)
+			return -1;
+
+		if (good == efiab.inactive) {
+			efiab.inactive = efiab.active;
+			efiab.active = good;
+		}
+
+		// BootOrder with the committed slot first, BootNext removed
+		if (pv_efiab_commit_update() != 0)
+			return -1;
+
+		// booted the other slot: restart into the committed one
+		if (!good->active) {
+			fprintf(stderr,
+				"efiab: EFI variables lost, rebooting into "
+				"slot %c (revision %s)\n",
+				pv_efi_slot_to_char(good->slot), good->rev);
+			sleep(2);
+			sync();
+			reboot(RB_AUTOBOOT);
+		}
+
+		return pv_efiab_set_rev_out(pv_rev_out, good->rev);
+	}
 
 	pv_log(DEBUG,
 	       "validate: slot = %c slot_rev = %s "
