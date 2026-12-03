@@ -132,6 +132,39 @@ char *pv_json_array_get_one_str(const char *buf, int *n, jsmntok_t **tok)
 	return value;
 }
 
+jsmntok_t *pv_json_tok_next(jsmntok_t *t, jsmntok_t *end)
+{
+	int n;
+
+	if (t >= end)
+		return end;
+	n = t->size;
+	t++;
+	while (n-- > 0 && t < end)
+		t = pv_json_tok_next(t, end);
+	return t;
+}
+
+jsmntok_t *pv_json_tok_member(const char *buf, jsmntok_t *obj, jsmntok_t *end,
+			      const char *key)
+{
+	size_t klen = strlen(key);
+	jsmntok_t *k;
+	int n;
+
+	if (obj >= end || obj->type != JSMN_OBJECT)
+		return NULL;
+	k = obj + 1;
+	for (n = obj->size; n > 0 && k + 1 < end; n--) {
+		if (k->type == JSMN_STRING &&
+		    (size_t)(k->end - k->start) == klen &&
+		    !strncmp(buf + k->start, key, klen))
+			return k + 1;
+		k = pv_json_tok_next(k, end);
+	}
+	return NULL;
+}
+
 int pv_json_get_value_int(const char *buf, const char *key, jsmntok_t *tok,
 			  int tokc)
 {

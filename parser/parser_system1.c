@@ -517,6 +517,67 @@ static int parse_disks(struct pv_state *s, char *value)
 	return parse_disks_ex(s, value, true);
 }
 
+static bool bsp_volume_exists(struct pv_state *s, const char *name)
+{
+	struct pv_volume *v;
+
+	dl_list_for_each(v, &s->volumes, struct pv_volume, list)
+	{
+		if (!v->plat && !strcmp(v->name, name))
+			return true;
+	}
+	return false;
+}
+
+// Extra BSP volumes mount at /volumes/bsp/<name> like firmware and modules, so
+// drivers can ship CDI specs and the files they name with the BSP
+static void parse_bsp_volumes(struct pv_state *s, char *buf, jsmntok_t *tokv,
+			      int tokc)
+{
+	jsmntok_t *t, *arr, *end = tokv + tokc;
+	struct pv_volume *v;
+	char *name;
+	int i, n = 0;
+
+	arr = pv_json_tok_member(buf, tokv, end, "volumes");
+	if (!arr)
+		return;
+	if (arr->type != JSMN_ARRAY) {
+		pv_log(WARN, "bsp volumes is not an array, ignoring it");
+		return;
+	}
+
+	s->bsp.volumes = calloc(arr->size + 1, sizeof(char *));
+	if (!s->bsp.volumes)
+		return;
+
+	t = arr + 1;
+	for (i = 0; i < arr->size && t < end;
+	     i++, t = pv_json_tok_next(t, end)) {
+		if (t->type != JSMN_STRING) {
+			pv_log(WARN,
+			       "bsp volume %d is not a string, ignoring it", i);
+			continue;
+		}
+		name = strndup(buf + t->start, t->end - t->start);
+		if (!name)
+			continue;
+		if (!*name || strchr(name, '/') || bsp_volume_exists(s, name)) {
+			pv_log(WARN, "ignoring bsp volume '%s'", name);
+			free(name);
+			continue;
+		}
+		v = pv_volume_add(s, name);
+		if (!v) {
+			free(name);
+			continue;
+		}
+		v->plat = NULL;
+		v->type = VOL_LOOPIMG;
+		s->bsp.volumes[n++] = name;
+	}
+}
+
 static int parse_bsp(struct pv_state *s, char *value, int n)
 {
 	int ret = 0, tokc, size;
@@ -575,6 +636,8 @@ static int parse_bsp(struct pv_state *s, char *value, int n)
 		v->plat = NULL;
 		v->type = VOL_LOOPIMG;
 	}
+
+	parse_bsp_volumes(s, buf, tokv, tokc);
 
 	if ((!s->bsp.img.std.kernel || !s->bsp.img.std.initrd) &&
 	    !s->bsp.img.ut.fit && !s->bsp.img.rpiab.bootimg) {

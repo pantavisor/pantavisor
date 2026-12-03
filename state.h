@@ -46,6 +46,7 @@ struct pv_bsp {
 	char *firmware;
 	char *modules;
 	struct dl_list drivers; // pv_driver
+	char **volumes; // extra BSP volumes, in run.json order
 };
 
 struct pv_state {

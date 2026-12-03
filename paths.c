@@ -349,9 +349,29 @@ void pv_paths_writable(char *buf, size_t size)
 #define PV_LIB_CRYPT_PATHF "%s/pv/volmount/crypt/%s"
 #define PV_LIB_VOLMOUNT_PATHF "%s/pv/volmount/%s/%s"
 #define PV_LIB_HOOK_PATHF "%s/pv/hooks_lxc-mount.d/%s"
+#define PV_LIB_CDI_SPEC_PATHF "%s/pv/cdi/%s.json"
+#define PV_LIB_OCI_HOOK_PATHF "%s/pv/pv-oci-hook"
 #define PV_LIB_HOOKS_EARLY_SPAWN_PATHF "%s/pv/hooks_early.spawn/%s"
 #define PV_LIB_LXC_ROOTFS_MOUNT_PATHF "%s/lib/lxc/rootfs"
 #define PV_LIB_LXC_LXCPATH_PATHF "%s/var/lib/lxc"
+
+void pv_paths_lib_cdi_spec(char *buf, size_t size, const char *name)
+{
+	SNPRINTF_WTRUNC(buf, size, PV_LIB_CDI_SPEC_PATHF,
+			pv_config_get_str(PV_SYSTEM_LIBDIR), name);
+}
+
+void pv_paths_lib_oci_hook(char *buf, size_t size)
+{
+	SNPRINTF_WTRUNC(buf, size, PV_LIB_OCI_HOOK_PATHF,
+			pv_config_get_str(PV_SYSTEM_LIBDIR));
+}
+
+void pv_paths_cdi_hooks_file(char *buf, size_t size, const char *plat)
+{
+	SNPRINTF_WTRUNC(buf, size, PV_PATH "/cdi-hooks/%s.json",
+			pv_config_get_str(PV_SYSTEM_RUNDIR), plat);
+}
 
 void pv_paths_lib_plugin(char *buf, size_t size, const char *name)
 {

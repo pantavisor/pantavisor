@@ -239,6 +239,8 @@ add_executable(pantavisor
 			disk/disk_zram.c
 			disk/disk_zram_utils.c
 			disk/disk_zram_utils.h
+			cdi.c
+			cdi.h
 			drivers.c
 			drivers.h
 			event/event.c
@@ -507,6 +509,19 @@ target_compile_definitions(remount PUBLIC PV_INSTALL_FULL_STORAGEDIR="${PV_INSTA
 target_include_directories(remount PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/utils)
 target_link_libraries(remount  ${PANTAVISOR_RUNTIME_THTTP})
 install(TARGETS remount DESTINATION ${PV_INSTALL_FULL_PVLIBDIR}/hooks_lxc-mount.d)
+
+add_executable(pv-oci-hook
+			ocihook/pv-oci-hook.c
+			utils/pvsignals.c
+			utils/tsh.c
+			utils/fs.c
+			utils/json.c
+			utils/str.c
+)
+target_compile_definitions(pv-oci-hook PUBLIC -DDISABLE_LOGSERVER)
+target_include_directories(pv-oci-hook PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/utils)
+target_link_libraries(pv-oci-hook ${PANTAVISOR_RUNTIME_THTTP})
+install(TARGETS pv-oci-hook DESTINATION ${PV_INSTALL_FULL_PVLIBDIR})
 
 ### install dm crypt feature
 IF(PANTAVISOR_DM_CRYPT)

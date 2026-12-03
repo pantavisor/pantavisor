@@ -258,6 +258,10 @@ char *pv_drivers_state_all(struct pv_platform *p)
 			pv_json_ser_string(&js, typechar);
 			pv_json_ser_key(&js, "status");
 			pv_json_ser_string(&js, statechar);
+			if (d->cdi_spec) {
+				pv_json_ser_key(&js, "cdi");
+				pv_json_ser_string(&js, d->cdi_spec);
+			}
 
 			pv_json_ser_object_pop(&js);
 		}
@@ -376,4 +380,20 @@ void pv_drivers_empty(struct pv_state *s)
 	}
 
 	pv_log(DEBUG, "cleared %d drivers", num_obj);
+}
+
+bool pv_drivers_has(const char *match)
+{
+	struct pantavisor *pv = pv_get_instance();
+	struct pv_driver *d;
+
+	if (!match || !pv->state)
+		return false;
+
+	dl_list_for_each(d, &pv->state->bsp.drivers, struct pv_driver, list)
+	{
+		if (!strcmp(d->alias, match))
+			return true;
+	}
+	return false;
 }
