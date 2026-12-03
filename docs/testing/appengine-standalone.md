@@ -100,6 +100,7 @@ You reach Pantavisor in two ways: `run.docker.sh` commands through `docker exec`
 |---|---|---|
 | `up <json>` | creates the container and the workdir, stages the tarballs and boots `locals/<name>` | `down` |
 | `start <name>` | boots the existing container again, on the storage it left behind | `stop` |
+| `set-net <name> host\|bridge` | recreates the container on the host network or the bridge, on the same storage; see [host network](standalone.md#host-network) | `set-net <name> bridge\|host` |
 
 ## The instance workdir
 
