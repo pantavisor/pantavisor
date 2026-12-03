@@ -64,6 +64,7 @@
 #include "utils/str.h"
 #include "utils/fs.h"
 #include "utils/system.h"
+#include "utils/efi.h"
 
 #define MODULE_NAME "init"
 #define pv_log(level, msg, ...)                                                \
@@ -149,6 +150,12 @@ static int other_mounts()
 			exit_error(errno,
 				   "Could not mount /sys/kernel/security");
 	}
+
+	if (pv_config_get_bootloader_type() != BL_EFI_AB)
+		return 0;
+
+	if (pv_efi_var_mount() < 0)
+		exit_error(errno, "Could not mount efivars");
 
 	return 0;
 }
@@ -548,6 +555,9 @@ void pv_init_umount()
 	// only care for early mounts if we are pid 1
 	if (getpid() != 1)
 		return;
+
+	if (pv_config_get_bootloader_type() == BL_EFI_AB)
+		pv_efi_var_umount();
 
 	umount("/proc");
 	umount("/dev");
