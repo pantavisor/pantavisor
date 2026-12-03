@@ -34,8 +34,8 @@ The active hook point is passed to the script as [`PV_OP`](#hook-environment-var
 | `PV_OP` value | When it fires | Bootloader backends |
 |---------------|---------------|---------------------|
 | `system-start` | Early in Pantavisor initialization, before containers are started | all |
-| `system-before-install-update` | Before the incoming revision is written into the [bootloader](../overview/bsp.md#bootloader) environment | [`uboot-ab`](../overview/bsp.md#uboot-ab), [`rpiab`](../overview/bsp.md#rpiab) |
-| `system-after-install-update` | After the incoming revision has been written into the bootloader environment | [`uboot-ab`](../overview/bsp.md#uboot-ab), [`rpiab`](../overview/bsp.md#rpiab) |
+| `system-before-install-update` | Before the incoming revision is written into the [bootloader](../overview/bsp.md#bootloader) environment | [`uboot-ab`](../overview/bsp.md#uboot-ab), [`rpiab`](../overview/bsp.md#rpiab), [`uefi-ab`](../overview/bsp.md#uefi-ab) |
+| `system-after-install-update` | After the incoming revision has been written into the bootloader environment | [`uboot-ab`](../overview/bsp.md#uboot-ab), [`rpiab`](../overview/bsp.md#rpiab), [`uefi-ab`](../overview/bsp.md#uefi-ab) |
 | `system-install-update` | Both of the above combined, for backends with no dedicated install step | [`uboot`](../overview/bsp.md#uboot), [`grub`](../overview/bsp.md#grub) |
 | `system-boot-done` | After a new revision has been committed following a successful try-boot | all |
 | `system-done` | When all containers have reached their [status goal](../overview/containers.md#status-goal) | all |
