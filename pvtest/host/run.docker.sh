@@ -134,11 +134,11 @@ _cdi_prepare() {
 			pvtest_log ERROR "--nvidia needs nvidia-ctk (nvidia-container-toolkit)"
 			return 1
 		fi
-		if ! nvidia-ctk cdi generate --format=json --output="$work/nvidia.json.new" > /dev/null 2>&1; then
+		if ! nvidia-ctk cdi generate --format=json --output="$work/nvidia.new.json" > /dev/null 2>&1; then
 			pvtest_log ERROR "nvidia-ctk cdi generate failed"
 			return 1
 		fi
-		mv "$work/nvidia.json.new" "$work/nvidia.json" || return 1
+		mv "$work/nvidia.new.json" "$work/nvidia.json" || return 1
 		specs="$work/nvidia.json=all $specs"
 	fi
 	for s in $specs; do
