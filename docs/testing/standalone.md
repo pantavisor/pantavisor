@@ -34,6 +34,7 @@ off.
 | `-w`, `--work PATH` | Instance workdir, holding its storage |
 | `-e KEY=VALUE` | Boot config on top of `setup.config.env` (repeatable) |
 | `-p [ADDR:]HOST:CTR` | Publish instance port `CTR` on the host (repeatable) |
+| `--host-net` | Run in the host network namespace, see [Host network](#host-network); not with `-p` |
 | `-c`, `--cdi SPEC[=DEV]` | Give the instance the device nodes of CDI spec device `DEV` (default: all) at their host paths, and its files under `/cdi/<kind>/<containerPath>` (repeatable) |
 | `--nvidia` | `--cdi` on a spec from `nvidia-ctk cdi generate`; `start` regenerates it |
 | `-t`, `--timeout SECS` | Ready wait (default: 300) |
@@ -96,6 +97,46 @@ A `test.json` is accepted as well, using only its `setup` and resolving
 ```sh
 ./run.docker.sh up local/<category>/<test>/test.json
 ```
+
+## Host network
+
+By default the instance sits on a docker bridge. On a server it can instead run like a real
+device, in the host network namespace: its containers bind host ports directly (an ingress
+container on 443) and see the host addresses, including public IPv4/IPv6 and `tailscale0`.
+
+```sh
+./run.docker.sh up --host-net -d -N pvai setup.json
+```
+
+`-p` is an error with `--host-net`, because the ports are the host's already. The instance
+is `127.0.0.1` from the host, so its `pvr` endpoint is `http://localhost:12368/cgi-bin/pvr`.
+
+:::warning
+Every container port is open on all host addresses, so the host firewall decides what
+is reachable. Check it before starting the instance, mind port 12368 (`pvr`) and 22 (ssh)
+in particular.
+:::
+
+Pantavisor builds its own bridge at boot, which would otherwise be `lxcbr0` with
+`10.0.3.1/24` in the host namespace, over a host's own `lxcbr0`. `--host-net` sets
+`PV_NET_BRDEV=pvae0` and `PV_NET_BRADDRESS4=10.223.0.1` for the instance instead; give
+your own with `-e` if that range is taken. Pantavisor has no setting to skip the bridge.
+A network pool in `device.json` (the default one names `lxcbr0` on `10.0.3.0/24`, with NAT) is
+set up by IPAM from the revision, not from these keys, so it is still created on the host.
+
+### Moving an existing instance
+
+A docker container cannot change its network, so `set-net` powers the instance off,
+removes the container and creates it again on the same workdir. The storage, so the
+revision and everything installed, stays; so do the loop slot, the boot config
+(`-e`) and `--cdi`/`--nvidia`. It never removes the workdir, unlike `down`.
+
+```sh
+./run.docker.sh set-net pvai host -d       # bridge -> host
+./run.docker.sh set-net pvai bridge -d     # back; add -p HOST:CTR to publish ports again
+```
+
+Published ports (`-p`) are not kept when moving to the host network.
 
 ## Reaching the instance
 

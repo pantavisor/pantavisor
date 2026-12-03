@@ -34,6 +34,9 @@ usage() {
 	echo "  logs <name>           Print the instance console log"
 	echo "  stop <name>           Power off the instance, keep its storage"
 	echo "  start <name> [-d]     Boot a stopped instance again"
+	echo "  set-net <name> host|bridge [-p ..] [-d]"
+	echo "                        Move the instance to the host network or back to"
+	echo "                        the bridge, keeping its storage and revision"
 	echo "  down <name>           Remove the instance and its storage"
 	echo ""
 	echo "Arguments for 'up' command:"
@@ -43,6 +46,8 @@ usage() {
 	echo "                        $PVTEST_INSTANCES_DIR/NAME)"
 	echo "  -e KEY=VALUE          Config on top of setup.config.env (repeatable)"
 	echo "  -p [ADDR:]HOST:CTR    Publish container port CTR on host (repeatable)"
+	echo "  --host-net            Run in the host network namespace: containers bind"
+	echo "                        host ports and see host addresses (no -p)"
 	echo "  -c, --cdi SPEC[=DEV]  Apply CDI spec device DEV (default: all), files at"
 	echo "                        /cdi/<kind>/ (repeatable)"
 	echo "  --nvidia              --cdi on a spec from nvidia-ctk cdi generate"
@@ -145,6 +150,10 @@ _cdi_prepare() {
 }
 
 _ip() {
+	if [ "$(_label "$1" pvtest.net)" = host ]; then
+		echo 127.0.0.1
+		return
+	fi
 	docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(_ctr "$1")" 2>/dev/null
 }
 
@@ -286,9 +295,61 @@ _apply_usrmeta() {
 	done
 }
 
+# Bridge the instance gets in the host network: its own name and range, so the
+# host's lxcbr0 and its address are left alone
+HOSTNET_BRDEV=pvae0
+HOSTNET_BRADDRESS4=10.223.0.1
+
+# Print the -e arguments that move pantavisor's bridge off the host's, unless config $1 sets them
+_hostnet_env() {
+	case " $1 " in *" PV_NET_BRDEV="*) ;; *) printf '%s ' -e PV_NET_BRDEV=$HOSTNET_BRDEV ;; esac
+	case " $1 " in *" PV_NET_BRADDRESS4="*) ;; *) printf '%s ' -e PV_NET_BRADDRESS4=$HOSTNET_BRADDRESS4 ;; esac
+}
+
+# Create and start the container of instance $1 (revision $2, loop slot $3, nvidia $4, cdi $5,
+# network $6 = bridge|host, valgrind $7); reads env_args, ports and CDI_ARGS from the caller
+_docker_run() {
+	local name="$1" rev="$2" idx="$3" nvidia="$4" cdi="$5" net="$6" valgrind="$7"
+	local run_args=("${ports[@]}")
+	[ "$nvidia" = true ] || [ -n "$cdi" ] && run_args+=("${CDI_ARGS[@]}")
+	if [ "$valgrind" = true ]; then
+		mkdir -p "$work/valgrind"
+		run_args+=(-v "$work/valgrind":/tmp/valgrind)
+	fi
+	# docker refuses two --net options, so the bridge one is dropped for host
+	local base_args=() a
+	for a in "${_AE_DOCKER_ARGS[@]}"; do
+		[ "$net" = host ] && [ "${a#--net=}" != "$a" ] && continue
+		base_args+=("$a")
+	done
+	[ "$net" = host ] && base_args+=(--net=host)
+	docker run -d \
+		--name "$(_ctr "$name")" \
+		--label pvtest.user="$USER" \
+		--label pvtest.instance="$name" \
+		--label pvtest.work="$work" \
+		--label pvtest.rev="$rev" \
+		--label pvtest.loopidx="$idx" \
+		--label pvtest.nvidia="$nvidia" \
+		--label pvtest.cdi="${cdi# }" \
+		--label pvtest.net="$net" \
+		"${base_args[@]}" \
+		-v "$work/storage":/var/pantavisor/storage \
+		-v "$work/seed":/usr/lib/pantavisor/pvtx.extra.d:ro \
+		"${run_args[@]}" \
+		-e PV_APPENGINE_INITIAL_REV="$rev" \
+		-e VALGRIND="$valgrind" \
+		-e PV_LOG_SERVER_OUTPUTS="filetree,stdout_direct" \
+		-e PV_LOG_TIMESTAMP="absolute" \
+		"${env_args[@]}" \
+		-e PV_LOOP_INDEX_BASE=$((_LOOP_BASE0 + idx * 64)) \
+		"pantavisor-appengine:$PVTEST_IMAGE_TAG" \
+			/usr/bin/pv-appengine > /dev/null
+}
+
 cmd_up() {
 	local json= name= detach=false timeout=300 valgrind=false hub_url= hub_explicit=false
-	local cli_env="" nvidia=false ports=() cdi=""
+	local cli_env="" nvidia=false ports=() cdi="" net=bridge
 
 	if [ -n "$1" ] && [ "${1#-}" = "$1" ]; then
 		json="$1"
@@ -301,6 +362,7 @@ cmd_up() {
 			-w|--work) work="$2"; shift 2 ;;
 			-e) cli_env="$cli_env $2"; shift 2 ;;
 			-p) ports+=(-p "$2"); shift 2 ;;
+			--host-net) net=host; shift ;;
 			--nvidia) nvidia=true; shift ;;
 			-c|--cdi)
 				case "$2" in *=*) ;; *) set -- "$1" "$2=all" "${@:3}" ;; esac
@@ -344,6 +406,10 @@ cmd_up() {
 		exit 1
 	fi
 	case "$timeout" in ""|*[!0-9]*) pvtest_log ERROR "-t needs seconds"; exit 1 ;; esac
+	if [ "$net" = host ] && [ ${#ports[@]} -gt 0 ]; then
+		pvtest_log ERROR "-p cannot be used with --host-net: container ports are the host's own"
+		exit 1
+	fi
 
 	local jdir
 	jdir=$(cd "$(dirname "$json")" && pwd)
@@ -401,17 +467,12 @@ cmd_up() {
 		esac
 	done
 	[ -z "$conf" ] || env_args+=(-e "PV_APPENGINE_CONFIG=$conf")
-	local extra_args=("${ports[@]}")
+	[ "$net" = host ] && env_args+=($(_hostnet_env "$cfg"))
 	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
 		_cdi_prepare "$cdi" "$nvidia" || { rm -rf "$work"; exit 1; }
-		extra_args+=("${CDI_ARGS[@]}")
-	fi
-	if [ "$valgrind" = true ]; then
-		mkdir -p "$work/valgrind"
-		extra_args+=(-v "$work/valgrind":/tmp/valgrind)
 	fi
 
-	setup_network0 || exit 1
+	[ "$net" = host ] || setup_network0 || exit 1
 
 	# Serialize loop index picking against concurrent 'up'
 	local lock_fd idx
@@ -419,28 +480,8 @@ cmd_up() {
 	flock "$lock_fd"
 	idx=$(_loop_index)
 
-	pvtest_log INFO "booting $name (revision $rev, $n tarball(s), cfg=[${cfg:-<none>}])"
-	if ! docker run -d \
-		--name "$(_ctr "$name")" \
-		--label pvtest.user="$USER" \
-		--label pvtest.instance="$name" \
-		--label pvtest.work="$work" \
-		--label pvtest.rev="$rev" \
-		--label pvtest.loopidx="$idx" \
-		--label pvtest.nvidia="$nvidia" \
-		--label pvtest.cdi="${cdi# }" \
-		"${_AE_DOCKER_ARGS[@]}" \
-		-v "$work/storage":/var/pantavisor/storage \
-		-v "$work/seed":/usr/lib/pantavisor/pvtx.extra.d:ro \
-		"${extra_args[@]}" \
-		-e PV_APPENGINE_INITIAL_REV="$rev" \
-		-e VALGRIND="$valgrind" \
-		-e PV_LOG_SERVER_OUTPUTS="filetree,stdout_direct" \
-		-e PV_LOG_TIMESTAMP="absolute" \
-		"${env_args[@]}" \
-		-e PV_LOOP_INDEX_BASE=$((_LOOP_BASE0 + idx * 64)) \
-		"pantavisor-appengine:$PVTEST_IMAGE_TAG" \
-			/usr/bin/pv-appengine > /dev/null; then
+	pvtest_log INFO "booting $name (revision $rev, $n tarball(s), net $net, cfg=[${cfg:-<none>}])"
+	if ! _docker_run "$name" "$rev" "$idx" "$nvidia" "$cdi" "$net" "$valgrind"; then
 		exec {lock_fd}>&-
 		pvtest_log ERROR "docker run failed for $name"
 		exit 1
@@ -478,7 +519,7 @@ cmd_start() {
 		pvtest_log ERROR "$name is already running"
 		exit 1
 	fi
-	setup_network0 || exit 1
+	[ "$(_label "$name" pvtest.net)" = host ] || setup_network0 || exit 1
 	# follow host driver and spec changes; device nodes stay as created
 	local nvidia cdi
 	nvidia=$(_label "$name" pvtest.nvidia)
@@ -487,6 +528,84 @@ cmd_start() {
 		_cdi_prepare "$cdi" "$nvidia" || exit 1
 	fi
 	docker start "$(_ctr "$name")" > /dev/null || exit 1
+	_follow "$name"
+	if [ "$detach" = false ]; then
+		_attached "$name" "" "$timeout" ""
+		return 0
+	fi
+	_wait_ready "$name" "" "$timeout" || exit 1
+	_ready_msg "$name"
+}
+
+# Recreate instance $1 on the host network or the bridge, on the same storage
+cmd_set_net() {
+	local name="$1" net="$2" detach=false timeout=300 ports=()
+	shift 2 2>/dev/null
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			-d|--detach) detach=true; shift ;;
+			-t|--timeout) timeout="$2"; shift 2 ;;
+			-p) ports+=(-p "$2"); shift 2 ;;
+			*) pvtest_log ERROR "Unknown argument: $1"; usage; exit 1 ;;
+		esac
+	done
+	_need_instance "$name"
+	local PVTEST_LOG_TAG="$name"
+	case "$net" in host|bridge) ;; *) pvtest_log ERROR "set-net needs host or bridge"; usage; exit 1 ;; esac
+	if [ "$net" = host ] && [ ${#ports[@]} -gt 0 ]; then
+		pvtest_log ERROR "-p cannot be used with host: container ports are the host's own"
+		exit 1
+	fi
+	local cur
+	cur=$(_label "$name" pvtest.net)
+	if [ "${cur:-bridge}" = "$net" ]; then
+		pvtest_log INFO "$name is already on the $net network"
+		return 0
+	fi
+	if [ ! -d "$work/storage" ]; then
+		pvtest_log ERROR "$name: no storage at '$work/storage', refusing to recreate"
+		exit 1
+	fi
+	# carry over the boot config: the container env without what the image sets itself
+	local env_args=() kv rev idx nvidia cdi valgrind=false
+	while IFS= read -r kv; do
+		[ -n "$kv" ] || continue
+		case "$kv" in
+			PV_APPENGINE_INITIAL_REV=*|VALGRIND=*|PV_LOG_SERVER_OUTPUTS=*|PV_LOG_TIMESTAMP=*|PV_LOOP_INDEX_BASE=*)
+				[ "$kv" = VALGRIND=true ] && valgrind=true
+				continue ;;
+			PV_NET_BRDEV=$HOSTNET_BRDEV|PV_NET_BRADDRESS4=$HOSTNET_BRADDRESS4) continue ;;
+		esac
+		env_args+=(-e "$kv")
+	done < <(comm -23 \
+		<(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(_ctr "$name")" | sort) \
+		<(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "pantavisor-appengine:$PVTEST_IMAGE_TAG" | sort))
+	[ "$net" = host ] && env_args+=($(_hostnet_env "${env_args[*]}"))
+	rev=$(_label "$name" pvtest.rev)
+	idx=$(_label "$name" pvtest.loopidx)
+	nvidia=$(_label "$name" pvtest.nvidia)
+	cdi=$(_label "$name" pvtest.cdi)
+	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
+		_cdi_prepare "$cdi" "$nvidia" || exit 1
+	fi
+	[ "$net" = host ] || setup_network0 || exit 1
+
+	_poweroff "$name"
+	_unfollow "$name"
+	pvtest_log INFO "recreating $name on the $net network, storage kept at $work/storage"
+	# keep the old container until the new one runs, so a failed run can go back to it
+	local old
+	old="$(_ctr "$name")-old"
+	docker rm -f "$old" > /dev/null 2>&1
+	docker rename "$(_ctr "$name")" "$old" || exit 1
+	if ! _docker_run "$name" "$rev" "$idx" "$nvidia" "$cdi" "$net" "$valgrind"; then
+		pvtest_log ERROR "docker run failed for $name; starting the old container again"
+		docker rm -f "$(_ctr "$name")" > /dev/null 2>&1
+		docker rename "$old" "$(_ctr "$name")" && docker start "$(_ctr "$name")" > /dev/null
+		_follow "$name"
+		exit 1
+	fi
+	docker rm -f "$old" > /dev/null
 	_follow "$name"
 	if [ "$detach" = false ]; then
 		_attached "$name" "" "$timeout" ""
@@ -553,7 +672,7 @@ cmd_ls() {
 	printf '%-20s %-10s %-24s %-15s %s\n' NAME STATUS REVISION IP WORKDIR
 	docker ps -aq --filter label=pvtest.user="$USER" --filter label=pvtest.instance \
 		| while IFS= read -r cid; do
-			docker inspect -f '{{index .Config.Labels "pvtest.instance"}} {{.State.Status}} {{index .Config.Labels "pvtest.rev"}} {{if .State.Running}}{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}{{else}}-{{end}} {{index .Config.Labels "pvtest.work"}}' "$cid"
+			docker inspect -f '{{index .Config.Labels "pvtest.instance"}} {{.State.Status}} {{index .Config.Labels "pvtest.rev"}} {{if not .State.Running}}-{{else if eq (index .Config.Labels "pvtest.net") "host"}}host{{else}}{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}{{end}} {{index .Config.Labels "pvtest.work"}}' "$cid"
 		done | sort | while read -r n s r i w; do
 			printf '%-20s %-10s %-24s %-15s %s\n' "$n" "$s" "$r" "$i" "$w"
 		done
@@ -584,6 +703,7 @@ case "$command" in
 	install-docker) install_docker appengine ;;
 	up) cmd_up "$@" ;;
 	start) cmd_start "$@" ;;
+	set-net) cmd_set_net "$@" ;;
 	stop) cmd_stop "$1" ;;
 	down) cmd_down "$1" ;;
 	attach) cmd_attach "$1" ;;
