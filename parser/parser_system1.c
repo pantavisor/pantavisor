@@ -538,7 +538,10 @@ static int parse_bsp(struct pv_state *s, char *value, int n)
 
 	s->bsp.config =
 		pv_json_get_value_toplevel(buf, "initrd_config", tokv, tokc);
-	s->bsp.uki = pv_json_get_value_toplevel(buf, "uki", tokv, tokc);
+	// only uefi-ab boots a UKI; other types use fit/rpiab/linux even if
+	// the BSP also ships one
+	if (pv_config_get_bootloader_type() == BL_EFI_AB)
+		s->bsp.uki = pv_json_get_value_toplevel(buf, "uki", tokv, tokc);
 	if (!s->bsp.uki) {
 		s->bsp.img.ut.fit =
 			pv_json_get_value_toplevel(buf, "fit", tokv, tokc);
