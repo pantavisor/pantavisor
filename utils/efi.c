@@ -325,7 +325,7 @@ static int pv_efi_gpt_header(int fd, uint32_t blocksize,
 static int pv_efi_gpt_entry_data_get(struct pv_efi_esp *esp)
 {
 	if (!bootdev.guid[0]) {
-		pv_log(DEBUG, "boot dev not initialized");
+		pv_log(ERROR, "boot dev not initialized");
 		return -1;
 	}
 
@@ -333,7 +333,7 @@ static int pv_efi_gpt_entry_data_get(struct pv_efi_esp *esp)
 	int fd = open(bootdev.path, O_RDONLY | O_CLOEXEC);
 
 	if (fd < 0) {
-		pv_log(DEBUG, "couldn't open %s: %s", bootdev.path,
+		pv_log(ERROR, "couldn't open %s: %s", bootdev.path,
 		       strerror(errno));
 		goto out;
 	}
@@ -417,19 +417,19 @@ static int pv_efi_bootdev_init()
 
 	fd = open(bootdev.path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
-		pv_log(DEBUG, "couldn't open %s: %s", bootdev.path,
+		pv_log(ERROR, "couldn't open %s: %s", bootdev.path,
 		       strerror(errno));
 		goto out;
 	}
 
 	if (ioctl(fd, BLKSSZGET, &bootdev.blocksz) == -1) {
-		pv_log(DEBUG, "cannot get the current block size: %s\n",
+		pv_log(ERROR, "cannot get the current block size: %s\n",
 		       strerror(errno));
 		goto out;
 	}
 
 	if (pv_efi_gpt_header(fd, bootdev.blocksz, &bootdev.hdr) != 0) {
-		pv_log(DEBUG, "couldn't get the GPT header from %s",
+		pv_log(ERROR, "couldn't get the GPT header from %s",
 		       bootdev.path);
 		goto out;
 	}
@@ -441,7 +441,7 @@ out:
 		close(fd);
 
 	if (ret == -1) {
-		pv_log(DEBUG, "couldn't initialize boot device");
+		pv_log(ERROR, "couldn't initialize boot device");
 		memset(&bootdev, 0, sizeof(bootdev));
 	}
 	return ret;
@@ -457,7 +457,7 @@ static int pv_efi_esp_set_device_path(struct pv_efi_esp *esp)
 
 	DIR *dir = opendir(parent);
 	if (!dir) {
-		pv_log(DEBUG, "couldn't open parent device directory");
+		pv_log(ERROR, "couldn't open parent device directory");
 		return -1;
 	}
 
@@ -490,7 +490,12 @@ static int pv_efi_esp_set_device_path(struct pv_efi_esp *esp)
 
 	closedir(dir);
 
-	return found ? 0 : -1;
+	if (!found) {
+		pv_log(ERROR, "couldn't found device path for %s", esp->name);
+		return -1;
+	}
+
+	return 0;
 }
 
 int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
@@ -506,8 +511,10 @@ int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
 	} else if (slot == PV_EFI_SLOT_B) {
 		esp->name = pv_config_get_str(PV_BOOTLOADER_B_PART_NAME);
 		esp->mount = pv_config_get_str(PV_BOOTLOADER_B_MOUNT_POINT);
-	} else
+	} else {
+		pv_log(ERROR, "cannot init esp with slot = %d. Invalid slot");
 		return -1;
+	}
 
 	if (!esp->name || !esp->mount) {
 		pv_log(ERROR, "slot %c: partition name or mount point not set",
@@ -526,8 +533,11 @@ int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
 	if (pv_efi_esp_set_device_path(esp) != 0)
 		return -1;
 
-	if (pv_efi_esp_mount(esp, false) != 0)
+	if (pv_efi_esp_mount(esp, false) != 0) {
+		pv_log(ERROR, "couldn't mount esp %s at %s", esp->name,
+		       esp->mount);
 		return -1;
+	}
 
 	char path[PATH_MAX] = { 0 };
 	SNPRINTF_WTRUNC(path, sizeof(path), "%s/pv_rev", esp->mount);
@@ -594,7 +604,7 @@ bool pv_efi_boot_var_exits(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num)
 	*num = 0;
 	DIR *dir = opendir(PV_EFI_VARS);
 	if (!dir) {
-		pv_log(DEBUG, "couldn't open %s: %s", PV_EFI_VARS,
+		pv_log(ERROR, "couldn't open %s: %s", PV_EFI_VARS,
 		       strerror(errno));
 		return false;
 	}

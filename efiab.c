@@ -108,7 +108,7 @@ int pv_efiab_init()
 		return -1;
 
 	if (efiab.esp_a.active && efiab.esp_b.active) {
-		pv_log(DEBUG, "bad state, both slots appears as active,"
+		pv_log(ERROR, "bad state, both slots appears as active,"
 			      "initialization isn't possible.");
 		return -1;
 	}
@@ -120,7 +120,7 @@ int pv_efiab_init()
 		efiab.active = &efiab.esp_b;
 		efiab.inactive = &efiab.esp_a;
 	} else {
-		pv_log(DEBUG, "No active ESP detected, something goes wrong"
+		pv_log(ERROR, "No active ESP detected, something goes wrong"
 			      "cannot initialize the system");
 		return -1;
 	}
