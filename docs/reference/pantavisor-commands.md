@@ -606,6 +606,17 @@ To list drivers referenced by container and their load state:
 curl -X GET --unix-socket /pantavisor/pv-ctrl http://localhost/drivers
 ```
 
+```json
+[{"name":"rknpu","type":"REQUIRED","status":"UNKNOWN","cdi":"/volumes/bsp/drivers-rknpu.squashfs/rknpu.json"}]
+```
+
+| Field | Value |
+|:---|:---|
+| `name` | Driver name from the container's [`drivers`](pantavisor-state-format-v2.md#drivers-object). |
+| `type` | `REQUIRED`, `OPTIONAL` or `MANUAL`. |
+| `status` | Module state: `LOADED`, `UNLOADED`, or `UNKNOWN` when the name is not in `bsp/drivers.json`. |
+| `cdi` | Path of the [CDI spec](pantavisor-state-format-v2.md#cdi-driver-specs) applied for it; absent if none. |
+
 To load manual drivers at bulk from within container:
 
 ```

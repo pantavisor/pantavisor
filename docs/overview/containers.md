@@ -239,9 +239,18 @@ Restart force-stops the container and resets the auto-recovery retry counter to 
 
 Containers can [reference](../reference/pantavisor-state-format-v2.md#7-container-containerrunjson) the BSP [managed drivers](bsp.md#managed-drivers) as required, optional or manual.
 
-* required: these drivers will be loaded on the way to [STARTED](#status) (or [STAGED](#status), for a container with `lifecycle_goal: STAGED`). The [revision](revisions.md) will fail if the drivers are not enabled through BSP as managed drivers.
-* optional: these drivers will be loaded on the way to [STARTED](#status) (or [STAGED](#status)) too. In this case the revision will not fail if the drivers are not defined in the BSP.
+* required: these drivers will be loaded on the way to [STARTED](#status) (or [STAGED](#status), for a container with `lifecycle_goal: STAGED`). The container does not start if the BSP cannot provide one of them.
+* optional: these drivers will be loaded on the way to [STARTED](#status) (or [STAGED](#status)) too. One the BSP cannot provide is logged and the container starts without it.
 * manual: drivers can be loaded from within containers trough [local control](local-control.md). The success or failure of loading drivers using the REST API will not determine whether a revision fails or not, but the [calls](../reference/pantavisor-commands.md#drivers) will return an error response if necessary.
+
+A required or optional driver with a [CDI spec](../reference/pantavisor-state-format-v2.md#cdi-driver-specs) in the BSP also changes the container before it starts. The spec names files to bind-mount read-only where the container's libraries are expected, device nodes to give it, environment variables, and hooks to run. A GPU or NPU container then needs no copy of the driver's userspace and no `LD_LIBRARY_PATH`: it lists the driver and uses the files where the spec puts them. To check what a container got, run from inside it:
+
+```bash
+grep /volumes/bsp /proc/mounts
+env
+```
+
+A BSP volume should hold only userspace that must match the kernel modules, such as `libcuda`, NVML or `librknnrt`. Runtimes that applications link against and that work across driver releases, such as `libcudart`, belong in the application container.
 
 ## Loggers
 

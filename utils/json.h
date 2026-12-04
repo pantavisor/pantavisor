@@ -48,6 +48,12 @@ jsmntok_t *pv_json_array_elem_next(jsmntok_t *t, jsmntok_t *tok_end,
 
 char *pv_json_array_get_one_str(const char *buf, int *n, jsmntok_t **tok);
 
+// the token after t and everything nested in it, or end on malformed input
+jsmntok_t *pv_json_tok_next(jsmntok_t *t, jsmntok_t *end);
+// the value of obj's immediate member key, or NULL if obj is not an object
+jsmntok_t *pv_json_tok_member(const char *buf, jsmntok_t *obj, jsmntok_t *end,
+			      const char *key);
+
 bool pv_json_is_valid(const char *json);
 
 struct pv_json_ser {

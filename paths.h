@@ -135,6 +135,9 @@ void pv_paths_lib_crypt(char *buf, size_t size, const char *name);
 void pv_paths_lib_volmount(char *buf, size_t size, const char *type,
 			   const char *name);
 void pv_paths_lib_hook(char *buf, size_t size, const char *name);
+void pv_paths_lib_cdi_spec(char *buf, size_t size, const char *name);
+void pv_paths_lib_oci_hook(char *buf, size_t size);
+void pv_paths_cdi_hooks_file(char *buf, size_t size, const char *plat);
 void pv_paths_lib_hooks_early_spawn(char *buf, size_t size, const char *name);
 void pv_paths_lib_lxc_rootfs_mount(char *buf, size_t size);
 void pv_paths_lib_lxc_lxcpath(char *buf, size_t size);

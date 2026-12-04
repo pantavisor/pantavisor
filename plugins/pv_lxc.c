@@ -602,6 +602,52 @@ static void pv_setup_lxc_network(struct lxc_container *c, struct pv_platform *p)
 	}
 }
 
+// Apply what the CDI specs of the container's drivers add, resolved by the
+// core to host paths and hook commands
+static void pv_setup_lxc_cdi(struct pv_platform *p, struct lxc_container *c)
+{
+	struct pv_cdi_mount *m;
+	struct pv_cdi_device *d;
+	struct pv_cdi_env *v;
+	char entry[PATH_MAX * 2];
+	const char *allow_key;
+	int stage;
+
+	if (!p->cdi)
+		return;
+
+	dl_list_for_each(m, &p->cdi->mounts, struct pv_cdi_mount, list)
+	{
+		snprintf(entry, sizeof(entry),
+			 "%s %s none bind,ro,nosuid,create=%s 0 0", m->host,
+			 m->container + 1, m->dir ? "dir" : "file");
+		c->set_config_item(c, "lxc.mount.entry", entry);
+	}
+
+	allow_key = pv_get_instance()->cgroupv == CGROUP_UNIFIED ?
+			    "lxc.cgroup2.devices.allow" :
+			    "lxc.cgroup.devices.allow";
+	dl_list_for_each(d, &p->cdi->devices, struct pv_cdi_device, list)
+	{
+		snprintf(entry, sizeof(entry),
+			 "%s %s none bind,create=file 0 0", d->host,
+			 d->path + 1);
+		c->set_config_item(c, "lxc.mount.entry", entry);
+		snprintf(entry, sizeof(entry), "%c %u:%u %s", d->type, d->major,
+			 d->minor, d->perms);
+		c->set_config_item(c, allow_key, entry);
+	}
+
+	dl_list_for_each(v, &p->cdi->env, struct pv_cdi_env, list)
+		c->set_config_item(c, "lxc.environment", v->kv);
+
+	for (stage = 0; stage < PV_CDI_STAGE_MAX; stage++) {
+		if (p->cdi->hook_cmd[stage])
+			c->set_config_item(c, pv_cdi_stage_lxc_key(stage),
+					   p->cdi->hook_cmd[stage]);
+	}
+}
+
 static void pv_setup_lxc_container(struct lxc_container *c,
 				   struct pv_platform *p, const char *rev)
 {
@@ -757,6 +803,7 @@ static void pv_setup_lxc_container(struct lxc_container *c,
 			c->set_config_item(c, "lxc.mount.entry", entry);
 		}
 	}
+	pv_setup_lxc_cdi(p, c);
 	// Strip consoles from kernel cmdline
 	mkstemp(tmp_cmd);
 	fd = open("/proc/cmdline", O_RDONLY);
