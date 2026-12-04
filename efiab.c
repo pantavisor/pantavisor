@@ -505,6 +505,36 @@ static int pv_efiab_set_rev_out(char **pv_rev_out, const char *rev)
 	return 0;
 }
 
+static int pv_efiab_switch_committed_esp(struct pv_efi_esp *new_committed,
+					 const char *why)
+{
+	struct pv_efi_esp *active = efiab.active;
+	struct pv_efi_esp *inactive = efiab.inactive;
+
+	if (new_committed == inactive) {
+		efiab.active = inactive;
+		efiab.inactive = active;
+	}
+
+	if (pv_efiab_commit_update() != 0) {
+		efiab.active = active;
+		efiab.inactive = inactive;
+		return -1;
+	}
+
+	if (!new_committed->active) {
+		fprintf(stderr,
+			"efiab: %s, rebooting into slot %c (revision %s)\n",
+			why, pv_efi_slot_to_char(new_committed->slot),
+			new_committed->rev);
+		sleep(2);
+		sync();
+		reboot(RB_AUTOBOOT);
+	}
+
+	return 0;
+}
+
 int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 			    char **pv_rev_out)
 {
@@ -542,31 +572,17 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 		       "EFI variables lost, restoring revision %s on slot %c",
 		       good->rev, pv_efi_slot_to_char(good->slot));
 
+		// on failure keep booting what started instead of failing init
 		if (pv_efi_var_write("pv_rev", PV_NS, good->rev,
-				     strlen(good->rev)) < 0)
-			return -1;
-
-		if (good == efiab.inactive) {
-			efiab.inactive = efiab.active;
-			efiab.active = good;
+				     strlen(good->rev)) < 0) {
+			pv_log(ERROR, "couldn't restore pv_rev");
+		} else if (pv_efiab_switch_committed_esp(
+				   good, "EFI variables lost") == 0) {
+			return pv_efiab_set_rev_out(pv_rev_out, good->rev);
+		} else {
+			pv_log(ERROR, "couldn't restore slot %c",
+			       pv_efi_slot_to_char(good->slot));
 		}
-
-		// BootOrder with the committed slot first, BootNext removed
-		if (pv_efiab_commit_update() != 0)
-			return -1;
-
-		// booted the other slot: restart into the committed one
-		if (!good->active) {
-			fprintf(stderr,
-				"efiab: EFI variables lost, rebooting into "
-				"slot %c (revision %s)\n",
-				pv_efi_slot_to_char(good->slot), good->rev);
-			sleep(2);
-			sync();
-			reboot(RB_AUTOBOOT);
-		}
-
-		return pv_efiab_set_rev_out(pv_rev_out, good->rev);
 	}
 
 	pv_log(DEBUG,
@@ -596,6 +612,21 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 			pv_log(WARN, "slot %c rev %s != committed %s", slot,
 			       slot_rev, pv_done);
 		return pv_efiab_set_rev_out(pv_rev_out, pv_done);
+	}
+
+	// normal boot, but the committed revision is on the other slot: the
+	// commit didn't finish (power cut before BootOrder was written, or the
+	// write failed), so finish it and reboot into the committed slot
+	if (strcmp(slot_rev, pv_done) &&
+	    !strcmp(efiab.inactive->rev, pv_done)) {
+		pv_log(ERROR,
+		       "revision %s committed on slot %c, but slot %c booted",
+		       pv_done, pv_efi_slot_to_char(efiab.inactive->slot),
+		       slot);
+		if (pv_efiab_switch_committed_esp(efiab.inactive,
+						  "commit didn't finish") != 0)
+			pv_log(ERROR, "couldn't fix BootOrder, running %s",
+			       slot_rev);
 	}
 
 	// normal boot
