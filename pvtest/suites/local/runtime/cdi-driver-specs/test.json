@@ -1,0 +1,19 @@
+{
+	"#spec": "pv-test@1",
+	"description": "CDI driver specs: a required driver gets its spec's mounts, device nodes, env and hooks; a driver without spec or alias, or one mounting a different file at a path another driver fills, refuses a required driver and is skipped for an optional one",
+	"setup": {
+		"config": {
+			"env": "PV_CONTROL_REMOTE=0"
+		},
+		"containers": {
+			"tarballs": [
+				"../../common/tarballs/pv-example-app.pvrexport.tgz"
+			]
+		},
+		"self-claim": "false",
+		"commit-initial": "true"
+	},
+	"test-script": "resources/test",
+	"skip": "false",
+	"devices": []
+}

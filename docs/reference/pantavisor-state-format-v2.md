@@ -116,7 +116,7 @@ Maps abstract driver names to kernel modules based on hardware.
 
 ### CDI driver specs
 
-A driver name can also resolve to a [CDI](https://github.com/cncf-tags/container-device-interface/blob/main/SPEC.md) spec named `<driver>.json`. A name can have both a module list here and a spec; it needs at least one. Pantavisor looks for the spec in this order and takes the first match, logging later ones:
+A driver name can also resolve to a [CDI](https://github.com/cncf-tags/container-device-interface/blob/main/SPEC.md) spec named `<driver>.json`. A name can have both a module list here and a spec; it needs at least one. Pantavisor looks for the spec in these places; a driver whose spec is in more than one of them cannot be provided:
 
 | Order | Location |
 |:---:|:---|
@@ -140,7 +140,7 @@ A file is a spec only if it is a JSON object with string `cdiVersion` and `kind`
 | `hooks[].args`, `hooks[].env` | Passed as written; `args[0]` is the program name. | No |
 | `hooks[].timeout` | Seconds before the hook is killed; a positive integer, none if absent. Any other value makes the spec invalid. | n/a |
 
-The medium's mount point is `/volumes/bsp/<volume>` for a spec in a BSP volume and empty for one in the initramfs, so spec paths are written from the root of the medium. Paths must be absolute, without whitespace, backslashes or `..` components. Major and minor numbers come from the host node, not the spec.
+The medium's mount point is `/volumes/bsp/<volume>` for a spec in a BSP volume and empty for one in the initramfs, so spec paths are written from the root of the medium. Two drivers of a container may mount the same file or bind the same node at the same container path; the container gets it once. If a later driver puts a different file or node at a path an earlier one already uses, its spec cannot be applied. Paths must be absolute, without whitespace, backslashes or `..` components. Major and minor numbers come from the host node, not the spec. A driver's modules from [`bsp/drivers.json`](#3-drivers-bspdriversjson) are loaded before its spec is applied, so its device nodes exist by then.
 
 Hooks run through `pv-oci-hook`, which feeds each hook the OCI state on stdin, with a `root` member holding the container's rootfs mount point:
 
@@ -291,7 +291,7 @@ Each key holds an array of driver names from [`bsp/drivers.json`](#3-drivers-bsp
 | `optional` | Before the container starts. | Yes | Logged; the container starts without it. |
 | `manual` | On request, through [`/drivers`](pantavisor-commands.md#drivers). | No | The request fails. |
 
-A name cannot be provided when it has neither modules nor a spec, its modules fail to load, or its spec cannot be applied (invalid field, missing mount source or hook, unsupported hook stage), or a required driver's spec names a device node the host lacks. A failing hook of a required driver aborts the start; of an optional one, it is logged.
+A name cannot be provided when it has neither modules nor a spec, its modules fail to load, or its spec cannot be applied (invalid field, missing mount source or hook, unsupported hook stage, a spec found in two places, a container path another driver already fills differently, or, for a required driver, a missing device node). An optional driver that cannot be provided gets nothing from its spec. A failing hook of a required driver aborts the start; of an optional one, it is logged.
 
 ### Storage Object
 Defines persistence for specific directories. Keys are paths relative to container root.

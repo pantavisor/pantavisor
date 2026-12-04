@@ -96,13 +96,15 @@ struct pv_state;
 struct pv_platform;
 struct pv_platform_driver;
 
-// Find the spec for driver name. Returns its path (to free) and sets *root to
-// the mount point of the medium it was found on ("" for the initramfs).
-char *pv_cdi_find(struct pv_state *s, const char *name, char **root);
+// Find the spec for driver name: sets *path and *root, the mount point of the
+// medium it was found on ("" for the initramfs), both to free. Returns 0 if
+// found, 1 if there is none, -1 if more than one medium has it.
+int pv_cdi_find(struct pv_state *s, const char *name, char **path, char **root);
 
 // Add what the spec of d gives to p->cdi. Returns 0 if applied, 1 if there is
-// no spec for d, -1 if the spec was found but cannot be applied, in which case
-// p->cdi is left as it was.
+// no spec for d, -1 if the spec cannot be applied (duplicated, invalid, or
+// mounting a file or node where another driver already put a different one),
+// in which case p->cdi is left as it was.
 int pv_cdi_add_driver(struct pv_platform *p, struct pv_platform_driver *d);
 
 // Write the hooks file for p->cdi and fill in hook_cmd

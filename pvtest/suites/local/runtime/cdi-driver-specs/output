@@ -1,0 +1,26 @@
+== stage the driver files and specs ==
+staged
+== required pvtest-a and pvtest-same: same file at the same path ==
+locals/required-a-same: ok
+pv-example-app: STARTED
+lib.txt: from pvtest-a
+/dev/pvtest-null: character special file
+PVTEST_CDI_A=pvtest-a
+PVTEST_CDI_SAME=pvtest-same
+hook: creating, env passed
+== optional pvtest-b mounts a different file at the same path: skipped ==
+locals/optional-conflict: ok
+pv-example-app: STARTED
+lib.txt: from pvtest-a
+PVTEST_CDI_A=pvtest-a
+== required pvtest-b mounts a different file at the same path: refused ==
+locals/required-conflict: ERROR
+back on the previous revision: yes
+== required driver with neither alias nor spec: refused ==
+locals/required-unknown: ERROR
+back on the previous revision: yes
+== optional driver with neither alias nor spec: skipped ==
+locals/optional-unknown: ok
+pv-example-app: STARTED
+== restore: no drivers ==
+locals/restore: ok

@@ -71,6 +71,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 | `local/runtime/cgroup-v1-and-v2-lines` | A container with `lxc.cgroup` and `lxc.cgroup2` lines starts on cgroup v2 with the `lxc.cgroup` lines left out | ✓ |
 | `local/runtime/cgroup-v2-devices-enforced` | Containers with `lxc.cgroup2` device and pids lines run on cgroup v2, reach only the listed devices and get `pids.max = 64` | ✓ |
 | `local/runtime/cgroup-v1-only-refused` | A container with only `lxc.cgroup` device and pids lines is refused on cgroup v2 and the update rolls back | ✓ |
+| `local/runtime/cdi-driver-specs` | A required driver's CDI spec gives the container its mounts, device node, env and `createContainer` hook; a driver without alias or spec, or one mounting a different file at a path another driver fills, refuses a required driver and is skipped for an optional one | ✓ |
 | `local/runtime/invalid-signal-handling` | Invalid Signal Handling | |
 | `local/runtime/devmode-refused` | Devmode revisions are refused while `PV_DEVMODE_ALLOWED` is false, also when it is set through user-meta; mgmt containers have no `/pantavisor/devmode` | ✓ |
 | `local/runtime/devmode-create` | Enable devmode in `pantavisor.config`, create a devmode revision from the running one, list its inlays; the committed revision does not change; create again while it runs changes nothing; a devmode or unknown base is refused | ✓ |

@@ -137,16 +137,21 @@ static int cdi_root(struct pv_state *s, int i, char *buf, size_t size)
 	return 0;
 }
 
-char *pv_cdi_find(struct pv_state *s, const char *name, char **root)
+// The initramfs and the BSP volumes are built and updated as one BSP, so a
+// spec on two of them is a build mistake, not an override: refuse it rather
+// than guess which one is meant.
+int pv_cdi_find(struct pv_state *s, const char *name, char **path_out,
+		char **root)
 {
 	char rootdir[PATH_MAX], path[PATH_MAX + NAME_MAX + 8];
 	char *found = NULL;
 	struct cdi_spec spec;
 	int i, r;
 
+	*path_out = NULL;
 	*root = NULL;
 	if (!s || !cdi_name_valid(name))
-		return NULL;
+		return 1;
 
 	for (i = 0; (r = cdi_root(s, i, rootdir, sizeof(rootdir))) >= 0; i++) {
 		if (!r)
@@ -160,14 +165,20 @@ char *pv_cdi_find(struct pv_state *s, const char *name, char **root)
 			continue;
 		cdi_spec_free(&spec);
 		if (found) {
-			pv_log(WARN, "ignoring %s: driver %s already has %s",
-			       path, name, found);
-			continue;
+			pv_log(ERROR, "driver %s has two specs, %s and %s",
+			       name, found, path);
+			free(found);
+			free(*root);
+			*root = NULL;
+			return -1;
 		}
 		found = strdup(path);
 		*root = strdup(rootdir);
 	}
-	return found;
+	if (!found)
+		return 1;
+	*path_out = found;
+	return 0;
 }
 
 static char *tok_strdup(const char *buf, jsmntok_t *t)
@@ -636,25 +647,50 @@ static struct pv_cdi_device *find_device(struct pv_cdi_edits *e,
 	return NULL;
 }
 
-// Two drivers may name the same file or node: the first one keeps it
-static void cdi_merge(struct pv_cdi_edits *to, struct pv_cdi_edits *from,
-		      const char *driver)
+// Two drivers may put the same file or node at the same container path; a
+// different one there is a conflict nobody can settle, so the later driver's
+// spec is refused before anything of it is merged.
+static int cdi_conflicts(struct pv_cdi_edits *to, struct pv_cdi_edits *from,
+			 const char *driver)
 {
-	struct pv_cdi_mount *m, *mt, *other;
+	struct pv_cdi_mount *m, *om;
+	struct pv_cdi_device *d, *od;
+	int ret = 0;
+
+	dl_list_for_each(m, &from->mounts, struct pv_cdi_mount, list)
+	{
+		om = find_mount(to, m->container);
+		if (om && strcmp(om->host, m->host)) {
+			pv_log(ERROR,
+			       "driver %s: %s is already mounted from %s, not %s",
+			       driver, m->container, om->host, m->host);
+			ret = -1;
+		}
+	}
+	dl_list_for_each(d, &from->devices, struct pv_cdi_device, list)
+	{
+		od = find_device(to, d->path);
+		if (od && strcmp(od->host, d->host)) {
+			pv_log(ERROR,
+			       "driver %s: %s is already bound to %s, not %s",
+			       driver, d->path, od->host, d->host);
+			ret = -1;
+		}
+	}
+	return ret;
+}
+
+static void cdi_merge(struct pv_cdi_edits *to, struct pv_cdi_edits *from)
+{
+	struct pv_cdi_mount *m, *mt;
 	struct pv_cdi_device *d, *dt;
 	struct pv_cdi_env *v, *vt;
 	struct pv_cdi_hook *h, *ht;
 
 	dl_list_for_each_safe(m, mt, &from->mounts, struct pv_cdi_mount, list)
 	{
-		other = find_mount(to, m->container);
-		if (other) {
-			if (strcmp(other->host, m->host))
-				pv_log(WARN,
-				       "driver %s: %s is already mounted from %s",
-				       driver, m->container, other->host);
+		if (find_mount(to, m->container))
 			continue;
-		}
 		dl_list_del(&m->list);
 		dl_list_add_tail(&to->mounts, &m->list);
 	}
@@ -682,11 +718,12 @@ int pv_cdi_add_driver(struct pv_platform *p, struct pv_platform_driver *d)
 	struct cdi_ctx c = { 0 };
 	struct cdi_spec spec;
 	char *path, *root;
-	int ret = -1;
+	int ret;
 
-	path = pv_cdi_find(p->state, d->match, &root);
-	if (!path)
-		return 1;
+	ret = pv_cdi_find(p->state, d->match, &path, &root);
+	if (ret)
+		return ret;
+	ret = -1;
 
 	if (cdi_spec_load(path, &spec)) {
 		pv_log(ERROR, "driver %s: cannot read %s", d->match, path);
@@ -714,7 +751,9 @@ int pv_cdi_add_driver(struct pv_platform *p, struct pv_platform_driver *d)
 		if (!p->cdi)
 			goto out_edits;
 	}
-	cdi_merge(p->cdi, c.out, d->match);
+	if (cdi_conflicts(p->cdi, c.out, d->match))
+		goto out_edits;
+	cdi_merge(p->cdi, c.out);
 	free(d->cdi_spec);
 	d->cdi_spec = strdup(path);
 	pv_log(DEBUG, "driver %s: applied %s", d->match, path);
