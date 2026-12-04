@@ -340,6 +340,7 @@ static int pv_efi_gpt_entry_data_get(struct pv_efi_esp *esp)
 
 	uint32_t partn = 1;
 	uint8_t buf[PV_EFI_GPT_ENTRY_SIZE] = { 0 };
+	bool found = false;
 
 	for (; partn <= bootdev.hdr.n_parts; partn++) {
 		off_t offset = (off_t)bootdev.hdr.entry_lba * bootdev.blocksz +
@@ -357,14 +358,18 @@ static int pv_efi_gpt_entry_data_get(struct pv_efi_esp *esp)
 				      &buf[PV_EFI_GPT_ENTRY_OFF_NAME],
 				      PV_EFI_GPT_ENTRY_NAME_MAX * 2);
 
-		if (esp->name && !strcmp(esp->name, name))
+		if (esp->name && !strcmp(esp->name, name)) {
+			found = true;
 			break;
+		}
 
 		memset(buf, 0, sizeof(buf));
 	}
 
-	if (!buf[0])
+	if (!found) {
+		pv_log(ERROR, "entry no found for esp %s", esp->name);
 		goto out;
+	}
 
 	uint8_t *guid = &buf[PV_EFI_GPT_ENTRY_OFF_UUID];
 	memcpy(esp->guid_raw, guid, 16);
