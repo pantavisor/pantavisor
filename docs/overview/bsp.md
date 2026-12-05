@@ -39,6 +39,9 @@ run Pantavisor's [container](containers.md) and
   the `dm-crypt`/`dm-verity`
   [`PANTAVISOR_FEATURES`](../../meta-pantavisor/overview/meta-pantavisor.md#pantavisor_features),
   which are on by default in `meta-pantavisor`'s standard configuration.
+- **`CONFIG_EFIVAR_FS` and `CONFIG_VFAT_FS`** — only for the
+  [uefi-ab](#uefi-ab) bootloader type, to manage the EFI variables and the
+  boot partitions.
 
 Check what your kernel already has with `zcat /proc/config.gz | grep -E
 'NAMESPACES|CGROUP|OVERLAY_FS|SQUASHFS|DM_CRYPT|DM_VERITY'` on a board
@@ -55,7 +58,7 @@ The modules that are part of a driver will only be loaded if referenced from a [
 
 To natively run Pantavisor on a device, it is necessary to have some on-disk artifacts that fall out of the umbrella of Pantavisor [revisions](revisions.md). This is the case of the bootloader, which will load the Linux kernel and directly execute the initrd (Pantavisor) after that. Pantavisor and the bootloader communicate through [storage](storage.md): Pantavisor is solely responsible for writing the target revision into the bootloader environment; the bootloader only reads from it at boot time to locate the kernel and initrd to load.
 
-We support a number of boards, using both U-Boot and GRUB bootloaders. These include all the bring up mechanisms that is necessary to run Pantavisor in its minimal form. You can take a look at the supported boards [here](../../meta-pantavisor/overview/supported-device.md). [Contact us](https://community.pantavisor.io) if you need support for your board!
+We support a number of boards, using U-Boot, GRUB or the UEFI firmware. These include all the bring up mechanisms that is necessary to run Pantavisor in its minimal form. You can take a look at the supported boards [here](../../meta-pantavisor/overview/supported-device.md). [Contact us](https://community.pantavisor.io) if you need support for your board!
 
 In regards of how the interaction with the bootloader is done, Pantavisor can be set up to different modes using the `PV_BOOTLOADER_TYPE` [config key](../reference/pantavisor-configuration.md):
 
@@ -63,6 +66,7 @@ In regards of how the interaction with the bootloader is done, Pantavisor can be
 * [uboot-ab](#uboot-ab)
 * [rpiab](#rpiab)
 * [grub](#grub)
+* [uefi-ab](#uefi-ab)
 
 ### uboot
 
@@ -96,8 +100,8 @@ This mode is similar to [uboot](#uboot) but it will use [fit images](https://git
 
 This mode can be tuned up with the following [config keys](../reference/pantavisor-configuration.md):
 
-* `PV_BOOTLOADER_UBOOTAB_A_NAME`
-* `PV_BOOTLOADER_UBOOTAB_B_NAME`
+* `PV_BOOTLOADER_A_PART_NAME`
+* `PV_BOOTLOADER_B_PART_NAME`
 * `PV_BOOTLOADER_UBOOTAB_ENV_NAME`
 * `PV_BOOTLOADER_UBOOTAB_ENV_BAK_NAME`
 * `PV_BOOTLOADER_UBOOTAB_ENV_OFFSET`
@@ -126,6 +130,56 @@ dmesg | grep "rpiab: "
 ### grub
 
 In this mode, both Pantavisor and GRUB will write and read to and from a file in [storage](storage.md) that contains the revision information that GRUB needs to boot up at any moment. With that information, Kernel and initrd will be loaded from that same [storage](storage.md) by GRUB.
+
+### uefi-ab
+
+In this mode, there is no bootloader: the UEFI firmware boots the [UKI](#boot-assets) of the [revision](revisions.md) straight from one of two EFI System Partitions, A and B. Pantavisor finds both partitions by their GPT partition name and keeps on each one the UKI and the revision it boots:
+
+```
+EFI/pantavisor/pv.efi
+pv_rev
+```
+
+The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost.
+
+To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that does not hold the committed revision, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error). If the device boots the other partition while this one holds the committed revision, as after a power cut during the commit, Pantavisor moves the committed partition to the front of `BootOrder` and reboots into it.
+
+[Devmode](devmode.md) uses the same try and never commits it. A new devmode revision is written over the partition of the running try, never over the committed one. Before a reboot that devmode asks for, Pantavisor sets `BootNext` to the partition holding the devmode revision again. `BootOrder` is not changed, so a reset or a power loss boots the committed partition, and the devmode revision is marked as [rolled back](devmode.md#fallback-to-the-last-commit).
+
+Pantavisor creates its `Boot####` entries, `Pantavisor A` and `Pantavisor B`, when they are missing. It knows which partition booted from the `LoaderDevicePartUUID` EFI variable, so the UKI stub must set it, as [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) does.
+
+If the partition that did not boot cannot be mounted, Pantavisor keeps running the revision that booted and refuses to install updates until that partition can be read again on a later boot.
+
+This mode can be tuned up with the following [config keys](../reference/pantavisor-configuration.md):
+
+* `PV_BOOTLOADER_A_PART_NAME`
+* `PV_BOOTLOADER_B_PART_NAME`
+* `PV_BOOTLOADER_A_MOUNT_POINT`
+* `PV_BOOTLOADER_B_MOUNT_POINT`
+
+The boot entries and Pantavisor's own variables, `pv_rev` and `pv_try`, can be listed from the [debug shell](../../meta-pantavisor/getting-started/operate/device-access/serial-port.md):
+
+```
+ls /sys/firmware/efi/efivars | grep -E '^(Boot|pv_)'
+```
+
+## Boot assets
+
+The boot image of a revision is named in `bsp/run.json`; the keys and the order they are read in are listed in [State Format → BSP](../reference/pantavisor-state-format-v2.md#2-bsp-bsprunjson). The [uefi-ab](#uefi-ab) bootloader type boots a `uki`, a [Unified Kernel Image](https://uapi-group.org/specifications/specs/unified_kernel_image/) (kernel, initrd and command line in one EFI binary), which other types ignore, so one BSP can ship both:
+
+```json
+"bsp/run.json": {
+    "uki": "pantavisor.efi",
+    "firmware": "firmware.squashfs",
+    "modules": "modules.squashfs"
+}
+```
+
+Pantavisor hardlinks the boot image into the revision's trail, where it can be inspected on the device:
+
+```
+/storage/trails/<rev>/.pv/pantavisor.efi
+```
 
 ## Reference
 

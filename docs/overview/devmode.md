@@ -252,6 +252,7 @@ A reboot that devmode requests itself must boot back into the devmode revision, 
 |------------|---------|----------------------------------------------|
 | `uboot`, `uboot-pvk` | yes, when the boot script keeps `pv_trying` in a `pv.env` file | Pantavisor clears `pv_trying` before the reboot (see [where `pv_trying` is stored](bsp.md#where-pv_trying-is-stored)) |
 | `rpiab` | yes | Pantavisor arms the Raspberry Pi tryboot flag again before the reboot; the try partition still holds the devmode revision's boot image (see [rpiab](bsp.md#rpiab)) |
+| `uefi-ab` | yes | Pantavisor sets `BootNext` again to the partition that holds the devmode revision; `BootOrder` still starts the committed partition (see [uefi-ab](bsp.md#uefi-ab)) |
 | appengine | yes | Pantavisor clears `pv_trying` in `uboot.txt` |
 | `grub`, `uboot-ab`, `uboot` without `pv.env` | no | a devmode revision cannot be installed and a reboot request in devmode answers an error |
 
@@ -263,6 +264,8 @@ grep -r uboot-env-file /storage/logs/devmode/
 # rpiab
 grep -r "next reboot is a tryboot" /storage/logs/
 dmesg | grep "rpiab: "
+# uefi-ab
+grep -r "next reboot tries" /storage/logs/
 ```
 
 ## Garbage collection

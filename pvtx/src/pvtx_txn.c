@@ -774,12 +774,13 @@ static int create_bsp_link(const char *deploy_path)
 	tkn = pv_pvtx_jsmn_parse_data(json, json_len, &tkn_len);
 
 	const char *keys[] = {
-		"fit", "pantavisor", "initrd", "kernel", "linux", "ftd",
+		"fit", "pantavisor", "initrd", "kernel", "linux", "ftd", "uki",
 	};
 
 	const char *linkname[] = {
 		"pantavisor.fit", "pv-initrd.img", "pv-initrd.img",
 		"pv-kernel.img",  "pv-kernel.img", "pv-ftd.img",
+		"pantavisor.efi",
 	};
 
 	int keys_len = sizeof(keys) / sizeof(char *);
