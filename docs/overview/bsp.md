@@ -163,7 +163,7 @@ ls /sys/firmware/efi/efivars | grep -E '^(Boot|pv_)'
 
 ### Boot assets
 
-The boot image of a revision is named in `bsp/run.json` by one of `fit`, `rpiab` or `linux` + `initrd` (+ `fdt`), in that order of precedence. The [uefi-ab](#uefi-ab) bootloader type requires a `uki` instead, a [Unified Kernel Image](https://uapi-group.org/specifications/specs/unified_kernel_image/) (kernel, initrd and command line in one EFI binary); other types ignore it, so one BSP can ship both:
+The boot image of a revision is named in `bsp/run.json`; the keys and the order they are read in are listed in [State Format → BSP](../reference/pantavisor-state-format-v2.md#2-bsp-bsprunjson). The [uefi-ab](#uefi-ab) bootloader type boots a `uki`, a [Unified Kernel Image](https://uapi-group.org/specifications/specs/unified_kernel_image/) (kernel, initrd and command line in one EFI binary), which other types ignore, so one BSP can ship both:
 
 ```json
 "bsp/run.json": {

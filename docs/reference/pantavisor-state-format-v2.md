@@ -65,7 +65,7 @@ These keys represent the files at the root of a revision.
 
 ## 2. BSP (`bsp/run.json`)
 
-Defines the core system boot assets.
+Defines the core system boot assets. The boot image is the first of `fit`, `rpiab` or `linux` + `initrd` (+ `fdt`) found; the [`uefi-ab`](../overview/bsp.md#uefi-ab) bootloader type boots `uki` instead, and other types ignore it.
 
 | Key | Value Type | Description |
 |:---|:---|:---|
