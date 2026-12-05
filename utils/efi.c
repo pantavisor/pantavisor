@@ -646,9 +646,13 @@ int pv_efi_var_mount()
 	    0)
 		return 0;
 
-	pv_log(ERROR, "couldn't mount %s: %s", PV_EFI_VARS, strerror(errno));
+	if (errno != EBUSY) {
+		pv_log(ERROR, "couldn't mount %s: %s", PV_EFI_VARS,
+		       strerror(errno));
+		return -1;
+	}
 
-	return -1;
+	return 0;
 }
 
 void pv_efi_var_umount()
