@@ -142,7 +142,9 @@ pv_rev
 
 The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost.
 
-To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that did not boot, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error).
+To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that does not hold the committed revision, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error). If the device boots the other partition while this one holds the committed revision, as after a power cut during the commit, Pantavisor moves the committed partition to the front of `BootOrder` and reboots into it.
+
+[Devmode](devmode.md) uses the same try and never commits it. A new devmode revision is written over the partition of the running try, never over the committed one. Before a reboot that devmode asks for, Pantavisor sets `BootNext` to the partition holding the devmode revision again. `BootOrder` is not changed, so a reset or a power loss boots the committed partition, and the devmode revision is marked as [rolled back](devmode.md#fallback-to-the-last-commit).
 
 Pantavisor creates its `Boot####` entries, `Pantavisor A` and `Pantavisor B`, when they are missing. It knows which partition booted from the `LoaderDevicePartUUID` EFI variable, so the UKI stub must set it, as [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) does.
 

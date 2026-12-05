@@ -50,6 +50,8 @@
 	     ##__VA_ARGS__)
 #include "log.h"
 
+#define PV_EFI_ESP_REV "pv_rev"
+
 #define PV_EFI_BLOCK_PATH "/sys/class/block/%s"
 #define PV_EFI_VARS "/sys/firmware/efi/efivars"
 #define PV_EFI_GUID "8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -498,6 +500,89 @@ static int pv_efi_esp_set_device_path(struct pv_efi_esp *esp)
 	return 0;
 }
 
+int pv_efi_esp_file_save(struct pv_efi_esp *esp, const char *fname,
+			 const char *data)
+{
+	char path[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, fname);
+
+	int ret = -1;
+	int err = 0;
+
+	if (pv_efi_esp_mount(esp, true) != 0)
+		return -1;
+
+	if (pv_fs_file_save(path, data, 0644) == -1)
+		goto out;
+
+	ret = 0;
+out:
+	err = errno;
+
+	if (ret == -1) {
+		pv_log(DEBUG, "couldn't write %s at slot %c: %s", fname,
+		       pv_efi_slot_to_char(esp->slot), strerror(errno));
+	}
+
+	pv_efi_esp_umount(esp);
+
+	errno = err;
+
+	return ret;
+}
+
+int pv_efi_esp_file_remove(struct pv_efi_esp *esp, const char *fname)
+{
+	char path[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, fname);
+
+	if (pv_efi_esp_mount(esp, true) != 0)
+		return -1;
+
+	int ret = 0;
+	if (pv_fs_path_remove(path, false) != 0 && errno != ENOENT) {
+		pv_log(DEBUG, "couldn't remove %s (slot %c): %s", path,
+		       pv_efi_slot_to_char(esp->slot), strerror(errno));
+		ret = -1;
+	}
+
+	pv_efi_esp_umount(esp);
+
+	return ret;
+}
+
+bool pv_efi_esp_file_exists(struct pv_efi_esp *esp, const char *fname)
+{
+	char path[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, fname);
+
+	if (pv_efi_esp_mount(esp, false) != 0)
+		return false;
+
+	bool ret = pv_fs_path_exist(path);
+
+	pv_efi_esp_umount(esp);
+
+	return ret;
+}
+
+int pv_efi_esp_write_rev(struct pv_efi_esp *esp, const char *rev)
+{
+	if (strlen(rev) >= sizeof(esp->rev)) {
+		pv_log(DEBUG, "revision too long, max = %zu current = %zu",
+		       sizeof(esp->rev), strlen(rev));
+
+		return -1;
+	}
+
+	if (pv_efi_esp_file_save(esp, PV_EFI_ESP_REV, rev) != 0)
+		return -1;
+
+	snprintf(esp->rev, sizeof(esp->rev), "%s", rev);
+
+	return 0;
+}
+
 int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
 {
 	if (!bootdev.guid[0]) {
@@ -540,7 +625,7 @@ int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
 	}
 
 	char path[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(path, sizeof(path), "%s/pv_rev", esp->mount);
+	SNPRINTF_WTRUNC(path, sizeof(path), "%s/" PV_EFI_ESP_REV, esp->mount);
 
 	memset(esp->rev, 0, sizeof(esp->rev));
 
@@ -599,7 +684,7 @@ int pv_efi_esp_umount(struct pv_efi_esp *esp)
 	return ret;
 }
 
-bool pv_efi_boot_var_exits(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num)
+bool pv_efi_boot_var_exists(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num)
 {
 	*num = 0;
 	DIR *dir = opendir(PV_EFI_VARS);
