@@ -68,7 +68,7 @@ static int pv_efiab_check_boot_var(struct pv_efi_esp *esp)
 	pv_efi_boot_var_init(esp, boot);
 
 	uint16_t num = 0;
-	bool exist = pv_efi_boot_var_exits(boot, &num);
+	bool exist = pv_efi_boot_var_exists(boot, &num);
 
 	if (!exist && num < 1)
 		return -1;
@@ -172,63 +172,6 @@ static char *pv_efiab_sha_from_state(struct pv_state *state)
 	struct pv_object *obj = pv_state_fetch_object(state, name);
 
 	return obj ? obj->id : NULL;
-}
-
-static int pv_efiab_slot_write_rev(struct pv_efi_esp *esp, const char *name,
-				   const char *rev)
-{
-	char path[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, name);
-
-	if (pv_efi_esp_mount(esp, true) != 0)
-		return -1;
-
-	if (pv_fs_file_save(path, rev, 0644) == -1) {
-		pv_log(DEBUG, "couldn't update rev at %s (slot %c): %s", path,
-		       pv_efi_slot_to_char(esp->slot), strerror(errno));
-
-		pv_efi_esp_umount(esp);
-		return -1;
-	}
-
-	pv_efi_esp_umount(esp);
-
-	return 0;
-}
-
-static int pv_efiab_slot_remove(struct pv_efi_esp *esp, const char *name)
-{
-	char path[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, name);
-
-	if (pv_efi_esp_mount(esp, true) != 0)
-		return -1;
-
-	int ret = 0;
-	if (pv_fs_path_remove(path, false) != 0 && errno != ENOENT) {
-		pv_log(DEBUG, "couldn't remove %s (slot %c): %s", path,
-		       pv_efi_slot_to_char(esp->slot), strerror(errno));
-		ret = -1;
-	}
-
-	pv_efi_esp_umount(esp);
-
-	return ret;
-}
-
-static bool pv_efiab_slot_has(struct pv_efi_esp *esp, const char *name)
-{
-	char path[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(path, sizeof(path), "%s/%s", esp->mount, name);
-
-	if (pv_efi_esp_mount(esp, false) != 0)
-		return false;
-
-	bool ret = pv_fs_path_exist(path);
-
-	pv_efi_esp_umount(esp);
-
-	return ret;
 }
 
 static bool pv_efiab_uki_equals(const char *cur_path, const char *new_path,
@@ -341,16 +284,22 @@ int pv_efiab_install_update(char *rev)
 		return -1;
 	}
 
-	if (pv_efiab_slot_write_uki(efiab.inactive, rev, new) != 0)
+	const char *done = pv_bootloader_get_done();
+	struct pv_efi_esp *target = efiab.inactive;
+	if (strcmp(efiab.active->rev, done) &&
+	    !strcmp(efiab.inactive->rev, done))
+		target = efiab.active;
+
+	if (pv_efiab_slot_write_uki(target, rev, new) != 0)
 		return -1;
 
-	if (pv_efiab_slot_write_rev(efiab.inactive, "pv_rev", rev) != 0)
+	if (pv_efi_esp_write_rev(target, rev) != 0)
 		return -1;
 
 	if (pv_efi_var_write("pv_try", PV_NS, rev, strlen(rev)) < 0)
 		return -1;
 
-	uint16_t boot = htole16(efiab.inactive->bootvar);
+	uint16_t boot = htole16(target->bootvar);
 
 	if (pv_efi_var_write("BootNext", PV_EFI_NS, &boot, sizeof(boot)) < 0)
 		return -1;
@@ -444,13 +393,14 @@ static int pv_efiab_bootorder_update(const uint8_t *data, ssize_t len)
 	return ret < 0 ? -1 : 0;
 }
 
-static void pv_efiab_move_marker()
+static void pv_efiab_move_marker(void)
 {
 	// a power cut in between leaves no marker, never two.
-	if (pv_efiab_slot_remove(efiab.inactive, PV_EFIAB_COMMITTED_NAME) != 0)
+	if (pv_efi_esp_file_remove(efiab.inactive, PV_EFIAB_COMMITTED_NAME) !=
+	    0)
 		goto err;
-	if (pv_efiab_slot_write_rev(efiab.active, PV_EFIAB_COMMITTED_NAME,
-				    "") != 0)
+	if (pv_efi_esp_file_save(efiab.active, PV_EFIAB_COMMITTED_NAME, "") !=
+	    0)
 		goto err;
 
 	return;
@@ -559,10 +509,11 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 
 	struct pv_efi_esp *good = NULL;
 	if (lost) {
-		if (pv_efiab_slot_has(efiab.active, PV_EFIAB_COMMITTED_NAME))
-			good = efiab.active;
-		else if (pv_efiab_slot_has(efiab.inactive,
+		if (pv_efi_esp_file_exists(efiab.active,
 					   PV_EFIAB_COMMITTED_NAME))
+			good = efiab.active;
+		else if (pv_efi_esp_file_exists(efiab.inactive,
+						PV_EFIAB_COMMITTED_NAME))
 			good = efiab.inactive;
 	}
 
@@ -637,6 +588,43 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 	return pv_efiab_set_rev_out(pv_rev_out, slot_rev);
 }
 
+static int pv_efiab_rearm_try(void)
+{
+	const char *rev = pv_bootloader_get_try();
+
+	if (!rev || !rev[0])
+		return -1;
+
+	struct pv_efi_esp *target = NULL;
+	if (!strcmp(efiab.active->rev, rev))
+		target = efiab.active;
+	else if (!strcmp(efiab.inactive->rev, rev))
+		target = efiab.inactive;
+	else {
+		pv_log(ERROR,
+		       "no revision found in the EFI partitions "
+		       "slot A = %s; slot B = %s; pv_try = %s",
+		       efiab.esp_a.rev, efiab.esp_b.rev, rev);
+		pv_efi_var_unset("BootNext", PV_EFI_NS);
+		return -1;
+	}
+
+	uint16_t boot = htole16(target->bootvar);
+	if (pv_efi_var_write("BootNext", PV_EFI_NS, &boot, sizeof(boot)) < 0) {
+		pv_log(ERROR,
+		       "couldn't set BootNext to slot %c for "
+		       "revision %s: %s",
+		       pv_efi_slot_to_char(target->slot), rev, strerror(errno));
+
+		return -1;
+	}
+
+	pv_log(INFO, "next reboot tries %s on slot %c", rev,
+	       pv_efi_slot_to_char(target->slot));
+
+	return 0;
+}
+
 const struct bl_ops efiab_ops = {
 	.free = pv_efiab_free,
 	.init = pv_efiab_init,
@@ -648,4 +636,5 @@ const struct bl_ops efiab_ops = {
 	.commit_update = pv_efiab_commit_update,
 	.fail_update = NULL,
 	.validate_state = pv_efiab_validate_state,
+	.rearm_try = pv_efiab_rearm_try,
 };

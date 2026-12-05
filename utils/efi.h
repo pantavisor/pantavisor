@@ -76,9 +76,14 @@ struct pv_efi_esp {
 int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot);
 int pv_efi_esp_mount(struct pv_efi_esp *esp, bool write);
 int pv_efi_esp_umount(struct pv_efi_esp *esp);
+int pv_efi_esp_write_rev(struct pv_efi_esp *esp, const char *rev);
+int pv_efi_esp_file_save(struct pv_efi_esp *esp, const char *fname,
+			 const char *data);
+int pv_efi_esp_file_remove(struct pv_efi_esp *esp, const char *fname);
+bool pv_efi_esp_file_exists(struct pv_efi_esp *esp, const char *fname);
 
 void pv_efi_boot_var_init(struct pv_efi_esp *esp, uint8_t buf[PV_EFI_BOOT_SZ]);
-bool pv_efi_boot_var_exits(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num);
+bool pv_efi_boot_var_exists(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num);
 void pv_efi_var_get_path(const char *name, enum pv_efi_ns ns,
 			 char fname[PATH_MAX]);
 
