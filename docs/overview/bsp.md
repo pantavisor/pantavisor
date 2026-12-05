@@ -161,7 +161,7 @@ The boot entries and Pantavisor's own variables, `pv_rev` and `pv_try`, can be l
 ls /sys/firmware/efi/efivars | grep -E '^(Boot|pv_)'
 ```
 
-### Boot assets
+## Boot assets
 
 The boot image of a revision is named in `bsp/run.json`; the keys and the order they are read in are listed in [State Format → BSP](../reference/pantavisor-state-format-v2.md#2-bsp-bsprunjson). The [uefi-ab](#uefi-ab) bootloader type boots a `uki`, a [Unified Kernel Image](https://uapi-group.org/specifications/specs/unified_kernel_image/) (kernel, initrd and command line in one EFI binary), which other types ignore, so one BSP can ship both:
 
