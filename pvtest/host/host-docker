@@ -29,7 +29,10 @@ _AE_DOCKER_ARGS=(
 	--cap-add SYSLOG
 	--device /dev/kmsg --device /dev/hwrng --device /dev/loop-control
 	--device-cgroup-rule 'b 7:* rmw'
-	--security-opt apparmor=unconfined --security-opt seccomp=unconfined
+	# systempaths=unconfined: LXC writes /proc/sys/net/ipv6/conf/<veth>/disable_ipv6 when it
+	# creates a pool veth; with Docker's read-only /proc/sys every pool-networked container
+	# fails ("Read-only file system - Failed to disable IPv6 link-local addresses for veth").
+	--security-opt apparmor=unconfined --security-opt seccomp=unconfined --security-opt systempaths=unconfined
 	--mount type=tmpfs,target=/usr/lib/lxc/rootfs
 	--mount type=tmpfs,target=/volumes
 	--mount type=tmpfs,target=/configs

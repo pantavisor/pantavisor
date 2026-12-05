@@ -334,10 +334,47 @@ static void pv_platform_empty_logger_configs(struct pv_platform *p)
 	pv_log(INFO, "removed %d logger configs", num_logger_configs);
 }
 
+// Who releases an interface's IPAM lease (leases are held by platform name):
+// - failed IPAM setup in pv_platform_start: pv_platform_unassign_network
+//   releases only the leases this attempt acquired (lease_acquired); a lease
+//   reused from an earlier start is kept
+// - backend start failure: nobody; the lease is kept so the next start
+//   reuses it, and teardown releases it
+// - stop (pv_platform_stop) and auto-recovery: nobody; the platform keeps
+//   its address across restarts
+// - teardown (pv_platform_free): pv_platform_release_leases, only for
+//   interfaces with ipv4_address set, i.e. whose IPAM setup published
+//   values (this includes a platform whose backend start then failed)
+// - pending-state copy (a platform of the same name freed after a
+//   non-reboot update): it never started, so ipv4_address is NULL and it
+//   releases nothing; the running platform keeps the lease
+//
+// Release the IPAM leases this platform took when it started. A platform
+// that never started holds none, and must not release the lease of a running
+// platform of the same name in another state (e.g. the pending state freed
+// after a non-reboot update). Leases are released by name, so this runs
+// before p->name is freed.
+static void pv_platform_release_leases(struct pv_platform *p)
+{
+	struct pv_platform_network_iface *iface;
+
+	if (!p->name || !p->network || p->network->mode != NET_MODE_POOL)
+		return;
+
+	dl_list_for_each(iface, &p->network->interfaces,
+			 struct pv_platform_network_iface, list)
+	{
+		if (iface->pool && iface->ipv4_address)
+			pv_ipam_release(iface->pool, p->name);
+	}
+}
+
 void pv_platform_free(struct pv_platform *p)
 {
 	char **c;
 	struct pv_platform_driver *d, *tmp;
+
+	pv_platform_release_leases(p);
 
 	if (p->name)
 		free(p->name);
@@ -406,17 +443,6 @@ void pv_platform_free(struct pv_platform *p)
 
 	pv_platform_empty_logger_list(p);
 	pv_platform_empty_logger_configs(p);
-
-	// Release IPAM allocations for this platform
-	if (p->network && p->network->mode == NET_MODE_POOL) {
-		struct pv_platform_network_iface *iface;
-		dl_list_for_each(iface, &p->network->interfaces,
-				 struct pv_platform_network_iface, list)
-		{
-			if (iface->pool)
-				pv_ipam_release(iface->pool, p->name);
-		}
-	}
 
 	if (p->network)
 		pv_platform_network_free(p->network);
@@ -1172,6 +1198,138 @@ static void _read_platform_pipefd_cb(int fd, short event, void *arg)
 	pv_platform_set_status(p, PLAT_STARTED);
 }
 
+// Take the pool address of one interface (its static IP, or the next free
+// one in the pool) and publish the address, gateway, bridge and MAC into
+// iface. iface->lease_acquired says whether this call added the lease or
+// reused one kept from an earlier start. Every value is built before any is
+// published, so on failure (logged) iface's values are left untouched; the
+// caller releases the lease only if this attempt acquired it, and then clears
+// the interface.
+static int pv_platform_assign_iface(struct pv_platform *p,
+				    struct pv_platform_network_iface *iface)
+{
+	struct pv_ip_pool *pool = pv_ipam_find_pool(iface->pool);
+	struct pv_ip_lease *lease;
+	char *ip, *gw, *bridge = NULL, *mac;
+	bool acquired = false;
+
+	if (!pool) {
+		pv_log(ERROR,
+		       "platform '%s' references unknown pool '%s', refusing to start",
+		       p->name, iface->pool);
+		return -1;
+	}
+
+	if (iface->static_ip) {
+		if (pv_ipam_reserve(iface->pool, p->name, iface->static_ip,
+				    &acquired)) {
+			pv_log(ERROR,
+			       "failed to reserve static IP %s for platform '%s' in pool '%s', refusing to start",
+			       iface->static_ip, p->name, iface->pool);
+			return -1;
+		}
+		// published with the pool's prefix, so the backend never guesses one
+		ip = pv_ipam_static_cidr(iface->pool, p->name);
+	} else {
+		ip = pv_ipam_allocate(iface->pool, p->name, &acquired);
+	}
+	// set by reserve or allocate only once they hold the lease
+	iface->lease_acquired = acquired;
+
+	gw = pv_ipam_ip_to_str(pool->gateway);
+	if (pool->bridge)
+		bridge = strdup(pool->bridge);
+	lease = pv_ipam_get_lease(iface->pool, p->name);
+	if (iface->static_mac)
+		mac = strdup(iface->static_mac);
+	else
+		mac = lease ? pv_ipam_generate_mac(lease->ip) : NULL;
+
+	if (!ip || !gw || (pool->bridge && !bridge) || !mac) {
+		pv_log(ERROR,
+		       "could not set up the address of interface '%s' of platform '%s' in pool '%s', refusing to start",
+		       iface->name ? iface->name : "?", p->name, iface->pool);
+		free(ip);
+		free(gw);
+		free(bridge);
+		free(mac);
+		return -1;
+	}
+
+	// Drop the values of an earlier start of this platform
+	pv_platform_network_iface_clear(iface);
+	iface->ipv4_address = ip;
+	iface->ipv4_gateway = gw;
+	iface->bridge = bridge;
+	iface->mac_address = mac;
+
+	pv_log(INFO, "platform '%s' IP %s MAC %s on bridge %s", p->name, ip,
+	       mac, bridge ? bridge : "none");
+	return 0;
+}
+
+// Undo a failed start attempt: release only the leases this attempt
+// acquired and clear their interfaces. A lease reused from an earlier start
+// is kept with the values that describe it, so a failed restart never hands
+// the platform's address to another container.
+static void pv_platform_unassign_network(struct pv_platform *p)
+{
+	struct pv_platform_network_iface *iface;
+
+	dl_list_for_each(iface, &p->network->interfaces,
+			 struct pv_platform_network_iface, list)
+	{
+		if (!iface->pool || !iface->lease_acquired)
+			continue;
+		// lease_acquired is set only once the lease is held
+		if (!pv_ipam_get_lease(iface->pool, p->name))
+			pv_log(ERROR,
+			       "platform '%s' acquired no lease in pool '%s' to release",
+			       p->name, iface->pool);
+		pv_ipam_release(iface->pool, p->name);
+		pv_platform_network_iface_clear(iface);
+		iface->lease_acquired = false;
+	}
+}
+
+// Take the pool address of every pool interface of the platform. Returns 0,
+// or -1 (logged) after undoing what this attempt acquired.
+static int pv_platform_assign_network(struct pv_platform *p)
+{
+	struct pv_platform_network_iface *iface;
+	const char *shared;
+
+	if (!p->network || p->network->mode != NET_MODE_POOL)
+		return 0;
+
+	// One lease per container per pool: two interfaces in one pool would
+	// share its address and MAC
+	shared = pv_platform_network_shared_pool(p->network);
+	if (shared) {
+		pv_log(ERROR,
+		       "platform '%s' has two interfaces in pool '%s', refusing to start",
+		       p->name, shared);
+		return -1;
+	}
+
+	dl_list_for_each(iface, &p->network->interfaces,
+			 struct pv_platform_network_iface, list)
+	{
+		iface->lease_acquired = false;
+	}
+
+	dl_list_for_each(iface, &p->network->interfaces,
+			 struct pv_platform_network_iface, list)
+	{
+		if (iface->pool && pv_platform_assign_iface(p, iface)) {
+			pv_platform_unassign_network(p);
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
 int pv_platform_start(struct pv_platform *p)
 {
 	struct pantavisor *pv = pv_get_instance();
@@ -1258,97 +1416,18 @@ int pv_platform_start(struct pv_platform *p)
 		    p->group->default_status_goal_timeout, 0, RELATIV_TIMER);
 
 	// Allocate IPAM network resources if platform uses pool-based networking
-	if (p->network && p->network->mode == NET_MODE_POOL) {
-		struct pv_platform_network_iface *iface;
-		dl_list_for_each(iface, &p->network->interfaces,
-				 struct pv_platform_network_iface, list)
-		{
-			if (!iface->pool)
-				continue;
-
-			struct pv_ip_pool *pool =
-				pv_ipam_find_pool(iface->pool);
-			if (!pool) {
-				pv_log(ERROR,
-				       "platform '%s' references unknown pool '%s', refusing to start",
-				       p->name, iface->pool);
-				goto ipam_error;
-			}
-
-			// Allocate or reserve IP from pool
-			char *ip = NULL;
-			if (iface->static_ip) {
-				// Use static IP - reserve it in the pool
-				if (pv_ipam_reserve(iface->pool, p->name,
-						    iface->static_ip) == 0) {
-					ip = strdup(iface->static_ip);
-					pv_log(DEBUG,
-					       "platform '%s' using static IP %s",
-					       p->name, ip);
-				} else {
-					pv_log(ERROR,
-					       "failed to reserve static IP %s for platform '%s' (already in use or outside subnet), refusing to start",
-					       iface->static_ip, p->name);
-					goto ipam_error;
-				}
-			} else {
-				// Allocate IP dynamically
-				ip = pv_ipam_allocate(iface->pool, p->name);
-				if (!ip) {
-					pv_log(ERROR,
-					       "failed to allocate IP for platform '%s' from pool '%s' (pool exhausted), refusing to start",
-					       p->name, iface->pool);
-					goto ipam_error;
-				}
-			}
-
-			// Store allocated info in interface struct
-			iface->ipv4_address = ip;
-			iface->ipv4_gateway = pv_ipam_ip_to_str(pool->gateway);
-			iface->bridge = strdup(pool->bridge);
-
-			// Use static MAC if provided, otherwise generate from IP
-			if (iface->static_mac) {
-				iface->mac_address = strdup(iface->static_mac);
-			} else {
-				struct pv_ip_lease *lease =
-					pv_ipam_get_lease(iface->pool, p->name);
-				iface->mac_address =
-					lease ? pv_ipam_generate_mac(
-							lease->ip) :
-						NULL;
-			}
-
-			pv_log(INFO, "platform '%s' IP %s MAC %s on bridge %s",
-			       p->name, iface->ipv4_address,
-			       iface->mac_address ? iface->mac_address : "auto",
-			       iface->bridge);
-		}
+	if (pv_platform_assign_network(p)) {
+		pv_log(ERROR,
+		       "platform '%s' failed IPAM network validation, triggering rollback if in try-boot",
+		       p->name);
+		pv_platform_stop(p);
+		return -1;
 	}
 
 	pv_log(DEBUG, "starting platform '%s'", p->name);
 
-	goto ipam_ok;
-
-ipam_error:
-	// Release any IPAM leases allocated for this platform before failing
-	if (p->network && p->network->mode == NET_MODE_POOL) {
-		struct pv_platform_network_iface *iface;
-		dl_list_for_each(iface, &p->network->interfaces,
-				 struct pv_platform_network_iface, list)
-		{
-			if (iface->pool)
-				pv_ipam_release(iface->pool, p->name);
-		}
-	}
-	pv_log(ERROR,
-	       "platform '%s' failed IPAM network validation, triggering rollback if in try-boot",
-	       p->name);
-	pv_platform_stop(p);
-	return -1;
-
-ipam_ok:
-
+	// A backend failure keeps the IPAM leases on purpose: the next start
+	// reuses them and platform teardown releases them
 	if (ctrl->start(p, s->rev, path, p->log.lxc_pipe[1], p->pipefd[1])) {
 		pv_log(ERROR, "could not start platform '%s'", p->name);
 		return -1;

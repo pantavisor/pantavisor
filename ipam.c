@@ -47,6 +47,41 @@
 // Global IPAM state
 static struct pv_ipam ipam_state = { .initialized = false };
 
+// What a pool walk looks for: the pool of a name, or the pool whose subnet
+// holds an address
+struct pool_match {
+	const char *name;
+	bool by_ip;
+	uint32_t ip; // network byte order
+};
+
+static bool pool_matches(const struct pv_ip_pool *pool,
+			 const struct pool_match *m)
+{
+	if (m->name)
+		return pool->name && !strcmp(pool->name, m->name);
+	if (m->by_ip)
+		return pv_ipam_ip_in_subnet(m->ip, pool->subnet, pool->mask);
+	return false;
+}
+
+// Return the first pool matching m, or NULL.
+static struct pv_ip_pool *find_pool(const struct pool_match *m)
+{
+	struct pv_ip_pool *pool;
+
+	if (!ipam_state.initialized)
+		return NULL;
+
+	dl_list_for_each(pool, &ipam_state.pools, struct pv_ip_pool, list)
+	{
+		if (pool_matches(pool, m))
+			return pool;
+	}
+
+	return NULL;
+}
+
 int pv_ipam_init(void)
 {
 	if (ipam_state.initialized)
@@ -131,7 +166,7 @@ int pv_ipam_parse_cidr(const char *cidr, uint32_t *subnet, uint32_t *mask)
 	if (prefix_len == 0)
 		*mask = 0;
 	else
-		*mask = htonl(~((1 << (32 - prefix_len)) - 1));
+		*mask = htonl(~((1u << (32 - prefix_len)) - 1u));
 
 	free(cidr_copy);
 	return 0;
@@ -139,14 +174,25 @@ int pv_ipam_parse_cidr(const char *cidr, uint32_t *subnet, uint32_t *mask)
 
 char *pv_ipam_ip_to_str(uint32_t ip)
 {
-	struct in_addr addr;
-	addr.s_addr = ip;
-	return strdup(inet_ntoa(addr));
+	char buf[INET_ADDRSTRLEN];
+	struct in_addr addr = { .s_addr = ip };
+
+	if (!inet_ntop(AF_INET, &addr, buf, sizeof(buf)))
+		return NULL;
+	return strdup(buf);
 }
 
 bool pv_ipam_ip_in_subnet(uint32_t ip, uint32_t subnet, uint32_t mask)
 {
 	return (ip & mask) == (subnet & mask);
+}
+
+static void free_pool(struct pv_ip_pool *pool)
+{
+	free(pool->name);
+	free(pool->bridge);
+	free(pool->parent);
+	free(pool);
 }
 
 struct pv_ip_pool *pv_ipam_add_pool(const char *name, pv_pool_type_t type,
@@ -173,15 +219,16 @@ struct pv_ip_pool *pv_ipam_add_pool(const char *name, pv_pool_type_t type,
 		return NULL;
 	}
 
-	// Check if pool already exists
 	if (pv_ipam_find_pool(name)) {
 		pv_log(WARN, "pool '%s' already exists", name);
 		return NULL;
 	}
 
 	pool = calloc(1, sizeof(struct pv_ip_pool));
-	if (!pool)
+	if (!pool) {
+		pv_log(ERROR, "out of memory adding pool '%s'", name);
 		return NULL;
+	}
 
 	pool->name = strdup(name);
 	pool->type = type;
@@ -195,6 +242,12 @@ struct pv_ip_pool *pv_ipam_add_pool(const char *name, pv_pool_type_t type,
 		pool->bridge = strdup(bridge_or_parent);
 	else
 		pool->parent = strdup(bridge_or_parent);
+
+	if (!pool->name || (!pool->bridge && !pool->parent)) {
+		pv_log(ERROR, "out of memory adding pool '%s'", name);
+		free_pool(pool);
+		return NULL;
+	}
 
 	// Start allocating from gateway + 1
 	pool->next_ip = ntohl(gw_addr.s_addr) + 1;
@@ -212,47 +265,205 @@ struct pv_ip_pool *pv_ipam_add_pool(const char *name, pv_pool_type_t type,
 
 struct pv_ip_pool *pv_ipam_find_pool(const char *name)
 {
-	struct pv_ip_pool *pool;
+	struct pool_match m = { .name = name };
 
 	if (!name)
 		return NULL;
 
-	dl_list_for_each(pool, &ipam_state.pools, struct pv_ip_pool, list)
+	return find_pool(&m);
+}
+
+// What a lease walk looks for: the lease on an address, or the container
+// lease of a name (backend leases never match a name)
+struct lease_match {
+	bool by_ip;
+	uint32_t ip; // network byte order
+	const char *name;
+};
+
+static bool lease_matches(const struct pv_ip_lease *lease,
+			  const struct lease_match *m)
+{
+	if (m->by_ip)
+		return lease->ip == m->ip;
+
+	return lease->kind == PV_LEASE_CONTAINER && lease->container_name &&
+	       !strcmp(lease->container_name, m->name);
+}
+
+static struct pv_ip_lease *find_lease(struct pv_ip_pool *pool,
+				      const struct lease_match *m)
+{
+	struct pv_ip_lease *lease;
+
+	dl_list_for_each(lease, &pool->leases, struct pv_ip_lease, list)
 	{
-		if (strcmp(pool->name, name) == 0)
-			return pool;
+		if (lease_matches(lease, m))
+			return lease;
 	}
 
 	return NULL;
 }
 
+static struct pv_ip_lease *find_lease_by_ip(struct pv_ip_pool *pool,
+					    uint32_t ip)
+{
+	struct lease_match m = { .by_ip = true, .ip = ip };
+
+	return find_lease(pool, &m);
+}
+
+static struct pv_ip_lease *find_lease_by_name(struct pv_ip_pool *pool,
+					      const char *name)
+{
+	struct lease_match m = { .by_ip = false, .name = name };
+
+	return find_lease(pool, &m);
+}
+
 static bool is_ip_available(struct pv_ip_pool *pool, uint32_t ip)
 {
-	struct pv_ip_lease *lease;
-
-	// Check if IP is the gateway
 	if (ip == pool->gateway)
 		return false;
 
-	// Check if IP is in existing leases
-	dl_list_for_each(lease, &pool->leases, struct pv_ip_lease, list)
-	{
-		if (lease->ip == ip)
-			return false;
-	}
-
-	return true;
+	return !find_lease_by_ip(pool, ip);
 }
 
-char *pv_ipam_allocate(const char *pool_name, const char *container_name)
+// Prefix length of the pool's subnet
+static int pool_prefix(const struct pv_ip_pool *pool)
+{
+	return __builtin_popcount(ntohl(pool->mask));
+}
+
+// True if ip is the network or broadcast address of the pool's subnet: no
+// lease may hold either. A /31 (RFC 3021) or /32 has neither: every
+// address of it is a host address.
+static bool is_net_or_bcast(const struct pv_ip_pool *pool, uint32_t ip)
+{
+	uint32_t host = ip & ~pool->mask;
+
+	if (pool_prefix(pool) > 30)
+		return false;
+	return host == 0 || host == ~pool->mask;
+}
+
+// Add a lease of the given kind on ip to the pool. Returns the lease, or NULL
+// (logged) when out of memory.
+static struct pv_ip_lease *add_lease(struct pv_ip_pool *pool,
+				     pv_lease_kind_t kind, const char *owner,
+				     uint32_t ip)
+{
+	struct pv_ip_lease *lease;
+
+	// every lease has an owner, a known kind and a host address of the
+	// pool
+	if (!owner ||
+	    (kind != PV_LEASE_CONTAINER && kind != PV_LEASE_BACKEND) ||
+	    !pv_ipam_ip_in_subnet(ip, pool->subnet, pool->mask) ||
+	    is_net_or_bcast(pool, ip) || ip == pool->gateway) {
+		pv_log(ERROR, "refusing an invalid lease in pool '%s'",
+		       pool->name);
+		return NULL;
+	}
+
+	lease = calloc(1, sizeof(struct pv_ip_lease));
+	if (lease)
+		lease->container_name = strdup(owner);
+	if (!lease || !lease->container_name) {
+		pv_log(ERROR,
+		       "out of memory adding a lease for %s in pool '%s'",
+		       owner, pool->name);
+		free(lease);
+		return NULL;
+	}
+
+	lease->kind = kind;
+	lease->ip = ip;
+	lease->in_use = true;
+	dl_list_init(&lease->list);
+	dl_list_add_tail(&pool->leases, &lease->list);
+	return lease;
+}
+
+static void del_lease(struct pv_ip_lease *lease)
+{
+	dl_list_del(&lease->list);
+	free(lease->container_name);
+	free(lease);
+}
+
+// Format ip with the pool's prefix length ("10.0.3.2/24"). Returns a new
+// string, or NULL (logged) when out of memory.
+static char *lease_to_cidr(const struct pv_ip_pool *pool, uint32_t ip)
+{
+	char addr_str[INET_ADDRSTRLEN];
+	char cidr[INET_ADDRSTRLEN + 4];
+	struct in_addr addr = { .s_addr = ip };
+	int prefix_len = pool_prefix(pool);
+	char *result;
+
+	if (!inet_ntop(AF_INET, &addr, addr_str, sizeof(addr_str)) ||
+	    snprintf(cidr, sizeof(cidr), "%s/%d", addr_str, prefix_len) >=
+		    (int)sizeof(cidr)) {
+		pv_log(ERROR, "could not format a lease of pool '%s'",
+		       pool->name);
+		return NULL;
+	}
+
+	result = strdup(cidr);
+	if (!result)
+		pv_log(ERROR, "out of memory formatting a lease of pool '%s'",
+		       pool->name);
+	return result;
+}
+
+// First free address of the pool from its allocation cursor, wrapping once
+// around the subnet so an address released below the cursor is found: 0 and
+// *ip set (network byte order), or -1 if the pool is exhausted
+static int next_free_ip(struct pv_ip_pool *pool, uint32_t *ip)
+{
+	uint32_t network = ntohl(pool->subnet & pool->mask);
+	uint32_t broadcast = ntohl(pool->subnet | ~pool->mask);
+	uint32_t first = network + 1;
+	uint32_t last = broadcast - 1;
+	uint32_t cur = pool->next_ip;
+	uint64_t hosts;
+
+	// a /31 (RFC 3021) or /32 has no network or broadcast address: every
+	// address is a host, the same rule is_net_or_bcast applies to
+	// reservations; the gateway is skipped by is_ip_available
+	if (pool_prefix(pool) > 30) {
+		first = network;
+		last = broadcast;
+	}
+
+	hosts = (uint64_t)last - first + 1;
+	if (cur < first || cur > last)
+		cur = first;
+
+	for (uint64_t i = 0; i < hosts; i++) {
+		if (is_ip_available(pool, htonl(cur))) {
+			*ip = htonl(cur);
+			return 0;
+		}
+		cur = cur == last ? first : cur + 1;
+	}
+
+	return -1;
+}
+
+char *pv_ipam_allocate(const char *pool_name, const char *container_name,
+		       bool *acquired)
 {
 	struct pv_ip_pool *pool;
-	struct pv_ip_lease *lease, *existing;
-	uint32_t ip, ip_net;
-	uint32_t broadcast, max_ip;
+	struct pv_ip_lease *lease;
+	uint32_t ip_net;
 	char *result;
-	int prefix_len;
-	uint32_t mask_host;
+
+	if (!pool_name || !container_name || !acquired) {
+		pv_log(ERROR, "invalid allocate parameters");
+		return NULL;
+	}
 
 	pool = pv_ipam_find_pool(pool_name);
 	if (!pool) {
@@ -260,71 +471,165 @@ char *pv_ipam_allocate(const char *pool_name, const char *container_name)
 		return NULL;
 	}
 
-	// Check if container already has a lease
-	existing = pv_ipam_get_lease(pool_name, container_name);
-	if (existing) {
-		// Reuse existing lease
-		char *ip_str = pv_ipam_ip_to_str(existing->ip);
-		mask_host = ntohl(pool->mask);
-		prefix_len = __builtin_popcount(mask_host);
-		result = malloc(strlen(ip_str) + 4);
-		sprintf(result, "%s/%d", ip_str, prefix_len);
-		free(ip_str);
+	lease = find_lease_by_name(pool, container_name);
+	if (lease) {
+		result = lease_to_cidr(pool, lease->ip);
 		pv_log(DEBUG, "reusing existing lease for %s: %s",
-		       container_name, result);
+		       container_name, result ? result : "<none>");
+		*acquired = false;
 		return result;
 	}
 
-	// Calculate broadcast address
-	broadcast = pool->subnet | ~pool->mask;
-	max_ip = ntohl(broadcast) - 1; // Last usable IP
-
-	// Find next available IP
-	ip = pool->next_ip;
-	while (ip <= max_ip) {
-		ip_net = htonl(ip);
-		if (is_ip_available(pool, ip_net)) {
-			// Found available IP
-			lease = calloc(1, sizeof(struct pv_ip_lease));
-			if (!lease)
-				return NULL;
-
-			lease->container_name = strdup(container_name);
-			lease->ip = ip_net;
-			lease->in_use = true;
-			dl_list_init(&lease->list);
-			dl_list_add_tail(&pool->leases, &lease->list);
-
-			// Update next_ip cursor
-			pool->next_ip = ip + 1;
-
-			// Format result as CIDR
-			char *ip_str = pv_ipam_ip_to_str(ip_net);
-			mask_host = ntohl(pool->mask);
-			prefix_len = __builtin_popcount(mask_host);
-			result = malloc(strlen(ip_str) + 4);
-			sprintf(result, "%s/%d", ip_str, prefix_len);
-			free(ip_str);
-
-			pv_log(INFO, "allocated %s to %s from pool %s", result,
-			       container_name, pool_name);
-			return result;
-		}
-		ip++;
+	if (next_free_ip(pool, &ip_net) < 0) {
+		pv_log(ERROR, "no available IPs in pool '%s'", pool_name);
+		return NULL;
 	}
 
-	pv_log(ERROR, "no available IPs in pool '%s'", pool_name);
-	return NULL;
+	lease = add_lease(pool, PV_LEASE_CONTAINER, container_name, ip_net);
+	if (!lease)
+		return NULL;
+
+	result = lease_to_cidr(pool, ip_net);
+	if (!result) {
+		del_lease(lease);
+		return NULL;
+	}
+
+	pool->next_ip = ntohl(ip_net) + 1;
+	*acquired = true;
+	pv_log(INFO, "allocated %s to %s from pool %s", result, container_name,
+	       pool_name);
+	return result;
+}
+
+// Parse "a.b.c.d" or "a.b.c.d/len" into ip (network byte order) and prefix
+// (-1 when there is none). Returns 0, or -1 if it is not an IPv4 address
+// with an optional prefix length of 0 to 32.
+static int parse_ipv4(const char *ip_cidr, uint32_t *ip, int *prefix)
+{
+	char buf[INET_ADDRSTRLEN];
+	struct in_addr addr;
+	size_t len = strcspn(ip_cidr, "/");
+	char *end;
+	long plen = -1;
+
+	if (len >= sizeof(buf))
+		return -1;
+
+	if (ip_cidr[len] == '/') {
+		errno = 0;
+		plen = strtol(ip_cidr + len + 1, &end, 10);
+		if (errno || end == ip_cidr + len + 1 || *end || plen < 0 ||
+		    plen > 32)
+			return -1;
+	}
+
+	memcpy(buf, ip_cidr, len);
+	buf[len] = '\0';
+	if (inet_pton(AF_INET, buf, &addr) != 1)
+		return -1;
+
+	*ip = addr.s_addr;
+	*prefix = (int)plen;
+	return 0;
+}
+
+// Parse ip_cidr as an address of the pool: "a.b.c.d", or "a.b.c.d/len" with
+// the pool's prefix length (the container's on-link prefix must be the
+// pool's). Returns 0 and sets *ip (network byte order), or -1 (logged).
+static int parse_pool_ip(const struct pv_ip_pool *pool, const char *ip_cidr,
+			 uint32_t *ip)
+{
+	int prefix;
+
+	if (parse_ipv4(ip_cidr, ip, &prefix) < 0) {
+		pv_log(ERROR, "invalid IP: %s", ip_cidr);
+		return -1;
+	}
+
+	if (prefix >= 0 && prefix != pool_prefix(pool)) {
+		pv_log(ERROR,
+		       "IP %s does not have the prefix length of pool '%s'",
+		       ip_cidr, pool->name);
+		return -1;
+	}
+
+	return 0;
+}
+
+static void log_ip_holder(const struct pv_ip_pool *pool,
+			  const struct pv_ip_lease *holder, const char *ip_cidr)
+{
+	if (holder->kind == PV_LEASE_BACKEND) {
+		pv_log(ERROR,
+		       "IP %s in pool '%s' is reserved by the backend config of '%s'",
+		       ip_cidr, pool->name, holder->container_name);
+		return;
+	}
+
+	pv_log(ERROR, "IP %s already in use in pool '%s' by container '%s'",
+	       ip_cidr, pool->name, holder->container_name);
+}
+
+// Decide whether container_name may take ip in pool. Returns 0 if it already
+// holds that lease, 1 if a new lease may be added, -1 if refused (logged).
+static int reserve_check(struct pv_ip_pool *pool, const char *container_name,
+			 uint32_t ip, const char *ip_cidr)
+{
+	struct pv_ip_lease *by_ip, *by_name;
+
+	if (ip == pool->gateway) {
+		pv_log(ERROR, "IP %s is the gateway of pool '%s'", ip_cidr,
+		       pool->name);
+		return -1;
+	}
+
+	if (is_net_or_bcast(pool, ip)) {
+		pv_log(ERROR,
+		       "IP %s is the network or broadcast address of pool '%s'",
+		       ip_cidr, pool->name);
+		return -1;
+	}
+
+	by_ip = find_lease_by_ip(pool, ip);
+	by_name = find_lease_by_name(pool, container_name);
+
+	// A container lease on this IP held by the same container is the one
+	// it took on an earlier start (stop and auto-recovery keep it)
+	if (by_ip && by_ip == by_name)
+		return 0;
+
+	if (by_ip) {
+		log_ip_holder(pool, by_ip, ip_cidr);
+		return -1;
+	}
+
+	// One lease per container per pool: the MAC and the lease lookups
+	// derive from it
+	if (by_name) {
+		char *held = pv_ipam_ip_to_str(by_name->ip);
+		pv_log(ERROR,
+		       "container '%s' already holds IP %s in pool '%s', cannot also take %s",
+		       container_name, held ? held : "<unknown>", pool->name,
+		       ip_cidr);
+		free(held);
+		return -1;
+	}
+
+	return 1;
 }
 
 int pv_ipam_reserve(const char *pool_name, const char *container_name,
-		    const char *ip_cidr)
+		    const char *ip_cidr, bool *acquired)
 {
 	struct pv_ip_pool *pool;
-	struct pv_ip_lease *lease;
-	uint32_t ip, mask;
-	struct in_addr addr;
-	char *ip_only, *slash;
+	uint32_t ip;
+	int ret;
+
+	if (!pool_name || !container_name || !ip_cidr || !acquired) {
+		pv_log(ERROR, "invalid reserve parameters");
+		return -1;
+	}
 
 	pool = pv_ipam_find_pool(pool_name);
 	if (!pool) {
@@ -332,168 +637,157 @@ int pv_ipam_reserve(const char *pool_name, const char *container_name,
 		return -1;
 	}
 
-	// Parse IP from CIDR
-	ip_only = strdup(ip_cidr);
-	slash = strchr(ip_only, '/');
-	if (slash)
-		*slash = '\0';
-
-	if (inet_pton(AF_INET, ip_only, &addr) != 1) {
-		pv_log(ERROR, "invalid IP: %s", ip_only);
-		free(ip_only);
+	if (parse_pool_ip(pool, ip_cidr, &ip) < 0)
 		return -1;
-	}
-	ip = addr.s_addr;
-	free(ip_only);
 
-	// Check if IP is in pool subnet
 	if (!pv_ipam_ip_in_subnet(ip, pool->subnet, pool->mask)) {
 		pv_log(ERROR, "IP %s not in pool '%s' subnet", ip_cidr,
 		       pool_name);
 		return -1;
 	}
 
-	// Check if IP is available
-	if (!is_ip_available(pool, ip)) {
-		pv_log(ERROR, "IP %s already in use in pool '%s'", ip_cidr,
-		       pool_name);
+	ret = reserve_check(pool, container_name, ip, ip_cidr);
+	if (ret < 0)
 		return -1;
+	if (ret == 0) {
+		pv_log(DEBUG, "reusing lease %s for %s in pool %s", ip_cidr,
+		       container_name, pool_name);
+		*acquired = false;
+		return 0;
 	}
 
-	// Create lease
-	lease = calloc(1, sizeof(struct pv_ip_lease));
-	if (!lease)
+	if (!add_lease(pool, PV_LEASE_CONTAINER, container_name, ip))
 		return -1;
 
-	lease->container_name = strdup(container_name);
-	lease->ip = ip;
-	lease->in_use = true;
-	dl_list_init(&lease->list);
-	dl_list_add_tail(&pool->leases, &lease->list);
-
+	*acquired = true;
 	pv_log(INFO, "reserved %s for %s in pool %s", ip_cidr, container_name,
 	       pool_name);
 	return 0;
 }
 
+char *pv_ipam_static_cidr(const char *pool_name, const char *container_name)
+{
+	struct pv_ip_pool *pool;
+	struct pv_ip_lease *lease;
+
+	if (!pool_name || !container_name)
+		return NULL;
+
+	pool = pv_ipam_find_pool(pool_name);
+	if (!pool) {
+		pv_log(ERROR, "pool '%s' not found", pool_name);
+		return NULL;
+	}
+
+	lease = find_lease_by_name(pool, container_name);
+	if (!lease) {
+		pv_log(ERROR, "container '%s' holds no lease in pool '%s'",
+		       container_name, pool_name);
+		return NULL;
+	}
+
+	return lease_to_cidr(pool, lease->ip);
+}
+
 // Reserve a static IP in whatever pool's subnet contains it, so
 // pv_ipam_allocate's is_ip_available check skips it. Called during setup
 // to walk every container's backend-specific static assignments (e.g. LXC
-// lxc.net.N.ipv4.address entries). The lease is tagged with a synthetic
-// container name derived from `source` so it never collides with a real
-// container name lookup.
+// lxc.net.N.ipv4.address entries). The lease is a backend lease, so no
+// container lookup, reuse or release by name ever matches it.
 int pv_ipam_reserve_static(uint32_t ip_network_order, const char *source)
 {
-	struct pv_ip_pool *pool, *match = NULL;
+	struct pool_match m = { .by_ip = true, .ip = ip_network_order };
+	struct pv_ip_pool *match;
 	struct pv_ip_lease *lease;
-	char tag[128];
+	const char *src = source ? source : "<unknown>";
+	char *ip_str;
 
-	dl_list_for_each(pool, &ipam_state.pools, struct pv_ip_pool, list)
-	{
-		if (pv_ipam_ip_in_subnet(ip_network_order, pool->subnet,
-					 pool->mask)) {
-			match = pool;
-			break;
-		}
-	}
+	match = find_pool(&m);
 
+	ip_str = pv_ipam_ip_to_str(ip_network_order);
 	if (!match) {
 		// The address doesn't belong to any pool — the container is
 		// attaching to a bridge/subnet we don't manage, so there's
 		// nothing to reserve. Log and move on.
-		char *ip_str = pv_ipam_ip_to_str(ip_network_order);
 		pv_log(DEBUG,
 		       "static IP %s (from %s) is outside any pool subnet — not reserving",
-		       ip_str, source ? source : "<unknown>");
+		       ip_str ? ip_str : "?", src);
 		free(ip_str);
 		return -1;
 	}
 
 	if (ip_network_order == match->gateway) {
-		char *ip_str = pv_ipam_ip_to_str(ip_network_order);
 		pv_log(WARN,
 		       "static IP %s (from %s) clashes with pool '%s' gateway — not reserving",
-		       ip_str, source ? source : "<unknown>", match->name);
+		       ip_str ? ip_str : "?", src, match->name);
 		free(ip_str);
 		return -1;
 	}
 
-	// If this IP is already leased, skip (duplicate-reserve is fine).
-	dl_list_for_each(lease, &match->leases, struct pv_ip_lease, list)
-	{
-		if (lease->ip == ip_network_order) {
-			char *ip_str = pv_ipam_ip_to_str(ip_network_order);
-			pv_log(DEBUG,
-			       "static IP %s (from %s) already reserved in pool '%s' — skip",
-			       ip_str, source ? source : "<unknown>",
-			       match->name);
-			free(ip_str);
-			return 0;
-		}
+	if (is_net_or_bcast(match, ip_network_order)) {
+		pv_log(WARN,
+		       "static IP %s (from %s) is the network or broadcast address of pool '%s' — not reserving",
+		       ip_str ? ip_str : "?", src, match->name);
+		free(ip_str);
+		return -1;
 	}
 
-	lease = calloc(1, sizeof(struct pv_ip_lease));
-	if (!lease)
-		return -1;
+	lease = find_lease_by_ip(match, ip_network_order);
 
-	snprintf(tag, sizeof(tag), "pv:static:%s", source ? source : "unknown");
-	lease->container_name = strdup(tag);
-	lease->ip = ip_network_order;
-	lease->in_use = true;
-	dl_list_init(&lease->list);
-	dl_list_add_tail(&match->leases, &lease->list);
+	// If this IP is already leased, skip (duplicate-reserve is fine).
+	if (lease) {
+		pv_log(DEBUG,
+		       "static IP %s (from %s) already reserved in pool '%s' — skip",
+		       ip_str ? ip_str : "?", src, match->name);
+		free(ip_str);
+		return 0;
+	}
 
-	char *ip_str = pv_ipam_ip_to_str(ip_network_order);
-	pv_log(INFO, "reserved static IP %s (from %s) in pool '%s'", ip_str,
-	       source ? source : "<unknown>", match->name);
+	lease = add_lease(match, PV_LEASE_BACKEND, src, ip_network_order);
+	if (lease)
+		pv_log(INFO, "reserved static IP %s (from %s) in pool '%s'",
+		       ip_str ? ip_str : "?", src, match->name);
 	free(ip_str);
-	return 0;
+	return lease ? 0 : -1;
 }
 
 void pv_ipam_release(const char *pool_name, const char *container_name)
 {
 	struct pv_ip_pool *pool;
-	struct pv_ip_lease *lease, *tmp;
+	struct pv_ip_lease *lease;
+	char *ip_str;
+
+	if (!container_name)
+		return;
 
 	pool = pv_ipam_find_pool(pool_name);
 	if (!pool)
 		return;
 
-	dl_list_for_each_safe(lease, tmp, &pool->leases, struct pv_ip_lease,
-			      list)
-	{
-		if (lease->container_name && container_name &&
-		    strcmp(lease->container_name, container_name) == 0) {
-			char *ip_str = pv_ipam_ip_to_str(lease->ip);
-			pv_log(INFO, "released %s from %s in pool %s", ip_str,
-			       container_name, pool_name);
-			free(ip_str);
+	lease = find_lease_by_name(pool, container_name);
+	if (!lease)
+		return;
 
-			dl_list_del(&lease->list);
-			free(lease->container_name);
-			free(lease);
-			return;
-		}
-	}
+	ip_str = pv_ipam_ip_to_str(lease->ip);
+	pv_log(INFO, "released %s from %s in pool %s", ip_str ? ip_str : "?",
+	       container_name, pool_name);
+	free(ip_str);
+	del_lease(lease);
 }
 
 struct pv_ip_lease *pv_ipam_get_lease(const char *pool_name,
 				      const char *container_name)
 {
 	struct pv_ip_pool *pool;
-	struct pv_ip_lease *lease;
+
+	if (!container_name)
+		return NULL;
 
 	pool = pv_ipam_find_pool(pool_name);
 	if (!pool)
 		return NULL;
 
-	dl_list_for_each(lease, &pool->leases, struct pv_ip_lease, list)
-	{
-		if (strcmp(lease->container_name, container_name) == 0)
-			return lease;
-	}
-
-	return NULL;
+	return find_lease_by_name(pool, container_name);
 }
 
 char *pv_ipam_generate_mac(uint32_t ip_net)
@@ -527,7 +821,6 @@ static int setup_bridge(struct pv_ip_pool *pool)
 	struct ifreq ifr;
 	struct sockaddr_in sai;
 	char *gateway_str;
-	uint32_t mask_host;
 	int prefix_len;
 
 	if (!pool || pool->type != POOL_TYPE_BRIDGE || !pool->bridge)
@@ -573,8 +866,9 @@ static int setup_bridge(struct pv_ip_pool *pool)
 	ret = ioctl(sockfd, SIOCSIFADDR, &ifr);
 	if (ret < 0) {
 		gateway_str = pv_ipam_ip_to_str(pool->gateway);
-		pv_log(ERROR, "unable to set IP %s on %s: %s", gateway_str,
-		       pool->bridge, strerror(errno));
+		pv_log(ERROR, "unable to set IP %s on %s: %s",
+		       gateway_str ? gateway_str : "?", pool->bridge,
+		       strerror(errno));
 		free(gateway_str);
 		close(sockfd);
 		return -1;
@@ -617,10 +911,9 @@ static int setup_bridge(struct pv_ip_pool *pool)
 	pool->bridge_created = true;
 
 	gateway_str = pv_ipam_ip_to_str(pool->gateway);
-	mask_host = ntohl(pool->mask);
-	prefix_len = __builtin_popcount(mask_host);
+	prefix_len = pool_prefix(pool);
 	pv_log(INFO, "created bridge %s with IP %s/%d", pool->bridge,
-	       gateway_str, prefix_len);
+	       gateway_str ? gateway_str : "?", prefix_len);
 	free(gateway_str);
 
 	return 0;
@@ -630,7 +923,6 @@ static int setup_nat(struct pv_ip_pool *pool)
 {
 	char cmd[512];
 	char *subnet_str;
-	uint32_t mask_host;
 	int prefix_len;
 	int ret;
 
@@ -638,8 +930,12 @@ static int setup_nat(struct pv_ip_pool *pool)
 		return 0;
 
 	subnet_str = pv_ipam_ip_to_str(pool->subnet);
-	mask_host = ntohl(pool->mask);
-	prefix_len = __builtin_popcount(mask_host);
+	if (!subnet_str) {
+		pv_log(WARN, "out of memory, cannot setup NAT for pool %s",
+		       pool->name);
+		return 0;
+	}
+	prefix_len = pool_prefix(pool);
 
 	// Enable IP forwarding
 	ret = system("echo 1 > /proc/sys/net/ipv4/ip_forward");
@@ -702,14 +998,17 @@ int pv_ipam_setup_bridges(void)
 	struct pv_ip_pool *pool;
 	int ret = 0;
 
+	if (!ipam_state.initialized)
+		return 0;
+
 	dl_list_for_each(pool, &ipam_state.pools, struct pv_ip_pool, list)
 	{
-		if (pool->type == POOL_TYPE_BRIDGE) {
-			if (setup_bridge(pool) < 0)
-				ret = -1;
-			if (pool->nat)
-				setup_nat(pool);
-		}
+		if (pool->type != POOL_TYPE_BRIDGE)
+			continue;
+		if (setup_bridge(pool) < 0)
+			ret = -1;
+		if (pool->nat)
+			setup_nat(pool);
 	}
 
 	return ret;
@@ -727,6 +1026,44 @@ struct pv_platform_network *pv_platform_network_new(pv_net_mode_t mode)
 	dl_list_init(&net->interfaces);
 
 	return net;
+}
+
+void pv_platform_network_iface_clear(struct pv_platform_network_iface *iface)
+{
+	if (!iface)
+		return;
+
+	free(iface->ipv4_address);
+	iface->ipv4_address = NULL;
+	free(iface->ipv4_gateway);
+	iface->ipv4_gateway = NULL;
+	free(iface->bridge);
+	iface->bridge = NULL;
+	free(iface->mac_address);
+	iface->mac_address = NULL;
+}
+
+const char *pv_platform_network_shared_pool(struct pv_platform_network *net)
+{
+	struct pv_platform_network_iface *a, *b;
+
+	if (!net)
+		return NULL;
+
+	dl_list_for_each(a, &net->interfaces, struct pv_platform_network_iface,
+			 list)
+	{
+		if (!a->pool)
+			continue;
+		dl_list_for_each(b, &net->interfaces,
+				 struct pv_platform_network_iface, list)
+		{
+			if (a != b && b->pool && !strcmp(a->pool, b->pool))
+				return a->pool;
+		}
+	}
+
+	return NULL;
 }
 
 void pv_platform_network_free(struct pv_platform_network *net)
