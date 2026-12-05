@@ -52,7 +52,8 @@
 
 #define PV_EFI_ESP_REV "pv_rev"
 
-#define PV_EFI_BLOCK_PATH "/sys/class/block/%s"
+#define PV_EFI_BLOCK_DIR "/sys/class/block"
+#define PV_EFI_BLOCK_PATH PV_EFI_BLOCK_DIR "/%s"
 #define PV_EFI_VARS "/sys/firmware/efi/efivars"
 #define PV_EFI_GUID "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 #define PV_EFI_LOADER_GUID "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
@@ -217,24 +218,21 @@ static int pv_efi_search_disk(const char *uuid, char devpath[PATH_MAX])
 	const char *tmpl = "/dev/%s";
 	memset(devpath, 0, PATH_MAX);
 
-	char path[PATH_MAX] = { 0 };
-	// -4 to skip the final /%s + the trailing 0
-	memcpy(path, PV_EFI_BLOCK_PATH, sizeof(PV_EFI_BLOCK_PATH) - 4);
-
-	DIR *dir = opendir(path);
+	DIR *dir = opendir(PV_EFI_BLOCK_DIR);
 	if (!dir) {
-		pv_log(DEBUG, "couldn't open %s: %s", path, strerror(errno));
+		pv_log(DEBUG, "couldn't open %s: %s", PV_EFI_BLOCK_DIR,
+		       strerror(errno));
 		return -1;
 	}
 
-	const char *uevent_path_tmpl = "%s/%s/uevent";
+	const char *uevent_path_tmpl = PV_EFI_BLOCK_PATH "/uevent";
 	struct dirent *entry = NULL;
 	char name[NAME_MAX] = { 0 };
 
 	while ((entry = readdir(dir))) {
 		char uevent_path[PATH_MAX] = { 0 };
 		SNPRINTF_WTRUNC(uevent_path, sizeof(uevent_path),
-				uevent_path_tmpl, path, entry->d_name);
+				uevent_path_tmpl, entry->d_name);
 
 		if (pv_efi_uevent_key_match(uevent_path, "PARTUUID", uuid)) {
 			SNPRINTF_WTRUNC(name, sizeof(name), "%s",
