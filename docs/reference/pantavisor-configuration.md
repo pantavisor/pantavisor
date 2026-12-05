@@ -74,9 +74,9 @@ This table contains the currently supported list of configuration keys, sorted a
 | `PH_UPDATER_NETWORK_TIMEOUT` | time (in seconds) | `120` | set time before [rollback](../overview/updates.md#error) if device cannot communicate with [Pantacor Hub](../overview/remote-control.md#pantacor-hub) |
 | `PH_UPDATER_TRANSFER_MAX_COUNT` | number of transfers | `5` | set maximum number of simultaneous object transfers to and from [Pantacor Hub](../overview/remote-control.md#pantacor-hub) during [updating](../overview/updates.md) and [syncing](../overview/remote-control.md#pantacor-hub-client) |
 | `PV_BOOTLOADER_A_MOUNT_POINT` | path | `/var/run/a` | mount point of the "A" boot partition in [uefi-ab](../overview/bsp.md#uefi-ab) mode |
-| `PV_BOOTLOADER_A_PART_NAME` | string | `fitA` | name of the partition to use as "A" in [uboot-ab](../overview/bsp.md#uboot-ab) and [uefi-ab](../overview/bsp.md#uefi-ab) mode |
+| `PV_BOOTLOADER_A_PART_NAME` | string | `fitA` | name of the partition to use as "A" in [uboot-ab](../overview/bsp.md#uboot-ab) and [uefi-ab](../overview/bsp.md#uefi-ab) mode; the former name `PV_BOOTLOADER_UBOOTAB_A_NAME` is still accepted |
 | `PV_BOOTLOADER_B_MOUNT_POINT` | path | `/var/run/b` | mount point of the "B" boot partition in [uefi-ab](../overview/bsp.md#uefi-ab) mode |
-| `PV_BOOTLOADER_B_PART_NAME` | string | `fitB` | name of the partition to use as "B" in [uboot-ab](../overview/bsp.md#uboot-ab) and [uefi-ab](../overview/bsp.md#uefi-ab) mode |
+| `PV_BOOTLOADER_B_PART_NAME` | string | `fitB` | name of the partition to use as "B" in [uboot-ab](../overview/bsp.md#uboot-ab) and [uefi-ab](../overview/bsp.md#uefi-ab) mode; the former name `PV_BOOTLOADER_UBOOTAB_B_NAME` is still accepted |
 | `PV_BOOTLOADER_FITCONFIG` | string | empty | set FIT configuration name |
 | `PV_BOOTLOADER_MTD_ENV` | string | empty | set MTD name for bootloader env |
 | `PV_BOOTLOADER_MTD_ONLY` | `0` or `1` | `0` | enable MTD for bootloader env |

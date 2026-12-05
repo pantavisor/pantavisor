@@ -438,6 +438,8 @@ static struct pv_config_alias aliases[] = {
 	{ "pantahub.log.push", "PV_LOG_PUSH" },
 	{ "updater.keep_factory", "PV_STORAGE_GC_KEEP_FACTORY" },
 	{ "PV_SECUREBOOT_OEM_TRUSTORE", "PV_SECUREBOOT_OEM_TRUSTSTORE" },
+	{ "PV_BOOTLOADER_UBOOTAB_A_NAME", "PV_BOOTLOADER_A_PART_NAME" },
+	{ "PV_BOOTLOADER_UBOOTAB_B_NAME", "PV_BOOTLOADER_B_PART_NAME" },
 };
 
 bool pv_config_get_bool(config_index_t ci)
