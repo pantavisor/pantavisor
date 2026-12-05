@@ -148,6 +148,8 @@ To install an [update](updates.md), Pantavisor writes the new UKI and revision t
 
 Pantavisor creates its `Boot####` entries, `Pantavisor A` and `Pantavisor B`, when they are missing. It knows which partition booted from the `LoaderDevicePartUUID` EFI variable, so the UKI stub must set it, as [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) does.
 
+If the partition that did not boot cannot be mounted, Pantavisor keeps running the revision that booted and refuses to install updates until that partition can be read again on a later boot.
+
 This mode can be tuned up with the following [config keys](../reference/pantavisor-configuration.md):
 
 * `PV_BOOTLOADER_A_PART_NAME`
