@@ -1,0 +1,50 @@
+== post revision: add a pool ==
+locals/staged-static-ip-pool: finished
+== post revision: STAGED with a static IP in the pool ==
+locals/staged-static-ip: finished
+{
+  "status": "STAGED",
+  "status_goal": "STAGED"
+}
+== start ==
+{
+  "status": "STARTED",
+  "status_goal": "STARTED"
+}
+has static IP: yes
+== stop ==
+{
+  "status": "STOPPED",
+  "status_goal": "STARTED"
+}
+== start again: reuses its own lease ==
+{
+  "status": "STARTED",
+  "status_goal": "STARTED"
+}
+has static IP: yes
+== restart ==
+{
+  "status": "STARTED",
+  "status_goal": "STARTED"
+}
+has static IP: yes
+== another container changes: the static lease is kept ==
+locals/staged-static-ip-other: finished
+{
+  "status": "STARTED",
+  "status_goal": "STARTED"
+}
+other container is staged: yes
+static app kept its PID: yes
+has static IP: yes
+other container runs: yes
+other container got a different pool address: yes
+device did not reboot: yes
+== restore: drop the other container, the overrides and the pool ==
+locals/staged-static-ip-restore: finished
+locals/staged-static-ip-restore-pool: finished
+{
+  "status": "STARTED",
+  "status_goal": "STARTED"
+}

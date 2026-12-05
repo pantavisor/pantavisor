@@ -102,6 +102,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 | `local/control/pvcurl-slow-answer` | pvcurl waits for an answer that takes 7 seconds when given `--max-time`, and exits with 28 when the default 5 seconds run out | ✓ |
 | `local/control/status-codes` | HTTP status-code contract (commands, signals, drivers, buildinfo) | ✓ |
 | `local/control/staged-start` | STAGED via MOUNTED + lifecycle_goal: stage, API start/stop/start, reject start on plain MOUNTED, unknown lifecycle_goal falls back | ✓ |
+| `local/control/staged-static-ip` | STAGED container with a static IP in a pool: start, stop, start and restart keep its IP and never reboot; no golden `output` yet: generate it with `test.docker.sh -o` on a build with the fix | ✓ |
 | `local/control/cmd-rejections` | Commands are rejected in local mode, with remote control disabled by config and while an update is ongoing | |
 | `local/control/pvcontrol-responsiveness` | pvcontrol responds normally during a time-consuming local operation (e.g. object transfer, sequential update) | |
 
