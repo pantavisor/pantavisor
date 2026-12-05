@@ -30,9 +30,9 @@ Setup runs once at pantavisor init, per revision:
 Per-container setup runs at `pv_platform_start`:
 
 1. A backend-plugin hook (see [Pre-start validation](#pre-start-validation)) gets a chance to reject the container if its baked config conflicts with IPAM.
-2. The IPAM allocator looks up the pool, picks the next free IP (or reserves a requested static one), and records the lease.
+2. The IPAM allocator looks up the pool, picks the next free IP (or reserves a requested static one), and records the lease. A container has one pool interface and holds one lease in its pool.
 3. A deterministic MAC is derived from the IP (`02:00:<IP_OCTETS>`), unless a static MAC was provided.
-4. The LXC plugin reads the assigned IP/MAC/bridge off the platform's network interfaces and injects `lxc.net.0.*` into the LXC config at start time. `'net'` is stripped from `lxc.namespace.keep` so the container gets its own netns.
+4. The LXC plugin reads the assigned IP/MAC/bridge off the platform's network interface and injects `lxc.net.0.*` into the LXC config at start time. `'net'` is stripped from `lxc.namespace.keep` so the container gets its own netns.
 
 ## Pools
 
@@ -74,15 +74,15 @@ A container opts into a pool from its `run.json` (typically generated via `args.
 }
 ```
 
-Static IP and MAC overrides are available under `interfaces[]` — see the reference for exact field names.
+A container has one pool interface, `eth0`; its static IP and MAC overrides are `network.ip` and `network.mac` — see the reference for exact field names.
 
 ## Coexistence with backend-native static IPs
 
 A pool's subnet may overlap with a bridge that is also used by containers with backend-native networking — most commonly, the legacy `lxcbr0` bridge on `10.0.3.0/24` that BSPs ship with. Such containers hard-code their address in `lxc.container.conf` as `lxc.net.0.ipv4.address = <X.Y.Z.W>`, and IPAM must not hand the same address to a pool-using container.
 
-Pantavisor handles this automatically. At startup, right after `pv_ipam_setup_bridges()` runs, a **reservation walk** visits every container and asks the backend plugin to enumerate its hard-coded IPv4 addresses. Each enumerated address that falls inside a pool's subnet is added to that pool's lease list as a tagged reservation (`pv:static:<container>`), so `pv_ipam_allocate()`'s `is_ip_available()` check already skips it without any change to the allocator. Addresses outside any pool's subnet are logged at DEBUG and ignored — those containers are managing their own networking on a bridge pantavisor doesn't know about, and that's fine.
+Pantavisor handles this automatically. At startup, right after `pv_ipam_setup_bridges()` runs, a **reservation walk** visits every container and asks the backend plugin to enumerate its hard-coded IPv4 addresses. Each enumerated address that is an eligible host address of a pool (see the [reference](../reference/pantavisor-ipam.md#backend-plugin-hooks) for the exceptions: gateway, network and broadcast) is added to that pool's lease list as a backend reservation (lease kind `PV_LEASE_BACKEND`, named after the container), so `pv_ipam_allocate()`'s `is_ip_available()` check already skips it without any change to the allocator. Addresses outside any pool's subnet are logged at DEBUG and ignored — those containers are managing their own networking on a bridge pantavisor doesn't know about, and that's fine.
 
-The plugin hook is optional — backends that don't provide it simply contribute nothing to the reservation set, and the pool allocates from the full subnet minus the gateway and any existing leases. Addresses that clash with a pool's gateway are warned about rather than reserved, since the container will likely fail to bring that interface up anyway. See [backend plugin hooks](../reference/pantavisor-ipam.md#backend-plugin-hooks) for the hook signatures and the full disposition table.
+The plugin hook is optional — backends that don't provide it simply contribute nothing to the reservation set, and the pool allocates from its host addresses (the subnet without its network and broadcast addresses, except on a /31 or /32 where every address is a host) minus the gateway and any existing leases. Addresses that clash with a pool's gateway are warned about rather than reserved, since the container will likely fail to bring that interface up anyway. See [backend plugin hooks](../reference/pantavisor-ipam.md#backend-plugin-hooks) for the hook signatures and the full disposition table.
 
 ## Pre-start validation
 
@@ -97,7 +97,8 @@ Short version: **if a container declares a pool, don't hand-roll `lxc.net.*` in 
 ## Lifecycle
 
 - **Stop / start via the container-control API**: the lease is preserved. The container comes back with the same IP.
-- **Auto-recovery restart** (both immediate and delayed): also preserves the IP by reusing the existing lease in `pv_ipam_allocate`.
+- **Auto-recovery restart** (both immediate and delayed): also preserves the IP by reusing the existing lease, dynamic or static.
+- **Failed IPAM setup at start** (e.g. a static IP collision): releases only the leases that start attempt took. A container that fails to restart keeps the lease from its earlier start, so no other container gets its address. If IPAM setup succeeds and the backend then fails to start the container, the lease is kept for the next start and released at teardown.
 - **Platform teardown** (state transition / reboot / rollback): releases the lease. The new revision's allocation starts clean.
 - **Unknown pool reference**: the container is refused at start time; the revision is torn down and rolled back in TESTING.
 

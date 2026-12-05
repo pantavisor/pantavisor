@@ -1,0 +1,220 @@
+#!/bin/sh
+#
+# A container with restart_policy "container", lifecycle_goal STAGED and a
+# static IP in a pool (run.json network.pool + network.ip). Its lease is
+# taken on the first start and kept across a stop, so every later start must
+# reuse it instead of refusing the IP as already in use, and a start must
+# never reboot the device.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout" || exit 1
+
+# A pool of its own, so the test does not depend on the factory device.json.
+# The static app takes 10.77.0.2, the first address the allocator hands out
+# (gateway is .1), so a dynamic peer collides with it unless the lease is kept.
+pool="pvtest-static"
+ip="10.77.0.2"
+prefix="24"
+
+# $1: "on" to add the pool to device.json, "off" to remove it
+set_pool() {
+	tmp=$(mktemp)
+	jq --arg mode "$1" --arg pool "$pool" '
+		if $mode == "on" then
+			.network.pools[$pool] = {"type": "bridge", "bridge": "pvtbr0",
+				"subnet": "10.77.0.0/24", "gateway": "10.77.0.1", "nat": false}
+		else
+			del(.network.pools[$pool]) |
+			if (.network.pools // {}) == {} then del(.network.pools) else . end |
+			if (.network // {}) == {} then del(.network) else . end
+		end
+	' device.json > "$tmp"
+	mv "$tmp" device.json
+	pvr add device.json > /dev/null 2>&1
+}
+
+# Post the checkout as revision $1 and wait for it to finish, with or
+# without a reboot: a device.json change may need one.
+post_and_wait() {
+	pvr commit -m "$1" > /dev/null 2>&1
+	pvr post --rev "locals/$1" > /dev/null 2>&1
+	wait_for_value "pvcontrol devmeta ls | jq -r '.[\"pantavisor.revision\"]'" "locals/$1" 300 > /dev/null 2>&1 \
+		&& wait_for_value "pvcontrol steps show-progress locals/$1 | jq -r '.status' | sed 's/^UPDATED\$/DONE/'" "DONE" 300 > /dev/null 2>&1 \
+		|| { echo "ERROR: timeout waiting for locals/$1 to finish" >&2; exit 1; }
+	echo "locals/$1: finished"
+}
+
+# $1: "on" to set the overrides, "off" to drop them
+set_overrides() {
+	tmp=$(mktemp)
+	jq --arg mode "$1" --arg pool "$pool" --arg ip "$ip/$prefix" '
+		if $mode == "on" then
+			."restart_policy" = "container" |
+			."status_goal" = "MOUNTED" | ."lifecycle_goal" = "STAGED" |
+			."network" = {"pool": $pool, "ip": $ip}
+		else
+			del(."restart_policy", ."status_goal", ."lifecycle_goal", ."network")
+		end
+	' pv-example-app/run.json > "$tmp"
+	mv "$tmp" pv-example-app/run.json
+	pvr add pv-example-app/run.json > /dev/null 2>&1
+}
+
+container_field() {
+	pvcontrol containers ls | jq -r --arg f "$1" 'map(select(.name=="pv-example-app"))[0][$f]'
+}
+
+show_status() {
+	pvcontrol containers ls | jq -M 'map(select(.name == "pv-example-app")) | .[0] | {status, status_goal}'
+}
+
+# Start time of PID 1: changes when the device reboots.
+pid1_start() {
+	pv_exec cut -d' ' -f22 /proc/1/stat | tr -d '\r'
+}
+
+# First IPv4 (addr/prefix) of eth0 inside container $1
+eth0_addr() {
+	pventer -c "$1" ip -4 -o addr show dev eth0 2>/dev/null | tr -d '\r' \
+		| awk '{print $4}' | head -n1
+}
+
+# Print "$1: yes" or fail the run when the condition (exit status of the rest) is false
+assert() {
+	msg="$1"
+	shift
+	if "$@"; then
+		echo "$msg: yes"
+	else
+		echo "ERROR: assertion failed: $msg" >&2
+		exit 1
+	fi
+}
+
+static_ip_is_kept() {
+	[ "$(eth0_addr pv-example-app)" = "$ip/$prefix" ]
+}
+
+same_static_pid() {
+	[ "$(container_field pid)" = "$pid_before" ]
+}
+
+did_not_reboot() {
+	[ -n "$boot" ] && [ -n "$boot_after" ] && [ "$boot_after" = "$boot" ]
+}
+
+# Wait until the container is STARTED with a PID other than $1
+wait_new_pid() {
+	wait_for_value "p=\$(container_field pid); [ -n \"\$p\" ] && [ \"\$p\" != null ] && [ \"\$p\" != '$1' ] && [ \"\$(container_field status)\" = STARTED ] && echo ok" ok 60 > /dev/null 2>&1 \
+		|| { echo "ERROR: timeout waiting for a new pv-example-app PID" >&2; exit 1; }
+}
+
+# $1: "on" adds a second, dynamic pool container; "off" removes it
+set_other() {
+	if [ "$1" = on ]; then
+		cp -r pv-example-app pv-example-dyn
+		sed -i "s/pv-example-app/pv-example-dyn/g" pv-example-dyn/lxc.container.conf
+		tmp=$(mktemp)
+		jq --arg pool "$pool" '
+			."restart_policy" = "container" |
+			."status_goal" = "MOUNTED" | ."lifecycle_goal" = "STAGED" |
+			.name = "pv-example-dyn" | ."network" = {"pool": $pool}
+		' pv-example-dyn/run.json > "$tmp"
+		mv "$tmp" pv-example-dyn/run.json
+		pvr add . > /dev/null 2>&1
+	else
+		rm -rf pv-example-dyn
+		pvr add . > /dev/null 2>&1
+	fi
+}
+
+# The peer's address must be in the pool and must not be the static app's
+peer_gets_other_address() {
+	peer=$(eth0_addr pv-example-dyn)
+	case "$peer" in
+	10.77.0.*/"$prefix") [ "$peer" != "$ip/$prefix" ] ;;
+	*) return 1 ;;
+	esac
+}
+
+peer_field() {
+	pvcontrol containers ls | jq -r --arg f "$1" 'map(select(.name=="pv-example-dyn"))[0][$f]'
+}
+
+# The update must leave the peer staged: not started, no address taken yet
+peer_is_staged() {
+	[ "$(peer_field status)" = STAGED ]
+}
+
+peer_runs() {
+	[ "$(pvcontrol containers ls | jq -r 'map(select(.name=="pv-example-dyn"))[0].status')" = STARTED ]
+}
+
+wait_status() {
+	wait_for_value 'container_field status' "$1" 60 > /dev/null 2>&1 \
+		|| { echo "ERROR: timeout waiting for pv-example-app to reach $1" >&2; exit 1; }
+}
+
+echo "== post revision: add a pool =="
+set_pool on
+post_and_wait staged-static-ip-pool
+
+echo "== post revision: STAGED with a static IP in the pool =="
+set_overrides on
+post_and_wait staged-static-ip
+show_status
+boot=$(pid1_start)
+
+echo "== start =="
+pvcontrol containers start pv-example-app > /dev/null
+wait_status STARTED
+show_status
+assert "has static IP" static_ip_is_kept
+
+echo "== stop =="
+pvcontrol containers stop pv-example-app > /dev/null
+wait_status STOPPED
+show_status
+
+echo "== start again: reuses its own lease =="
+pvcontrol containers start pv-example-app > /dev/null
+wait_status STARTED
+show_status
+assert "has static IP" static_ip_is_kept
+
+echo "== restart =="
+old_pid=$(container_field pid)
+pvcontrol containers restart pv-example-app > /dev/null
+wait_new_pid "$old_pid"
+show_status
+assert "has static IP" static_ip_is_kept
+
+echo "== another container changes: the static lease is kept =="
+pid_before=$(container_field pid)
+set_other on
+post_and_wait staged-static-ip-other
+show_status
+wait_for_value 'peer_field status' STAGED 30 > /dev/null 2>&1
+assert "other container is staged" peer_is_staged
+# Start the dynamic peer once: it takes the first free pool address
+pvcontrol containers start pv-example-dyn > /dev/null
+wait_for_value 'peer_field status' STARTED 60 > /dev/null 2>&1 \
+	|| { echo "ERROR: timeout waiting for pv-example-dyn to start" >&2; exit 1; }
+assert "static app kept its PID" same_static_pid
+assert "has static IP" static_ip_is_kept
+assert "other container runs" peer_runs
+assert "other container got a different pool address" peer_gets_other_address
+
+boot_after=$(pid1_start)
+assert "device did not reboot" did_not_reboot
+
+echo "== restore: drop the other container, the overrides and the pool =="
+set_other off
+set_overrides off
+post_and_wait staged-static-ip-restore
+set_pool off
+post_and_wait staged-static-ip-restore-pool
+show_status
