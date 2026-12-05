@@ -296,9 +296,6 @@ int pv_efiab_install_update(char *rev)
 	if (pv_efi_esp_write_rev(target, rev) != 0)
 		return -1;
 
-	if (pv_efi_var_write("pv_try", PV_NS, rev, strlen(rev)) < 0)
-		return -1;
-
 	uint16_t boot = htole16(target->bootvar);
 
 	if (pv_efi_var_write("BootNext", PV_EFI_NS, &boot, sizeof(boot)) < 0)
