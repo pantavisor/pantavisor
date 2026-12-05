@@ -74,18 +74,10 @@ A container declares how it attaches to IPAM under a top-level `network` block:
 | `mode` | string | yes | Networking mode. `"pool"` opts the container into IPAM-managed networking. `"host"` uses the host netns. `"none"` leaves pantavisor out of the network setup entirely. |
 | `pool` | string | for `mode=pool` | Name of a pool declared in `device.json`. If the pool does not exist at start time the container is refused. |
 | `hostname` | string | no | Value assigned to `lxc.uts.name`; sets the container's hostname. |
-| `interfaces` | array | no | Per-interface overrides (static IP, static MAC). See below. |
+| `ip` | string | no | Static IP of the interface (bare address, or CIDR with the pool's prefix length), given to the container as `<ip>/<pool prefix>`. Reserved in the pool; see [Error Handling](#error-handling) for the refusals. |
+| `mac` | string | no | Static MAC. Default is deterministic `02:00:<ip_octets>`. |
 
-### `interfaces[]` overrides
-
-When the defaults (eth0, auto-allocated IP, derived MAC) are not enough:
-
-| Field | Type | Description |
-|---|---|---|
-| `name` | string | Container-side interface name. Default `"eth0"`. |
-| `pool` | string | Pool name for this interface. Default: top-level `pool`. |
-| `ipv4_address` | string | Static IP (CIDR or bare address). Reserved in the pool; start fails if the IP is outside the subnet or already in use. |
-| `mac_address` | string | Static MAC. Default is deterministic `02:00:<ip_octets>`. |
+A container has exactly one pool interface, `eth0`, in the pool named by `pool`.
 
 ## `args.json` — PVR Template Variables
 
@@ -95,8 +87,8 @@ When building a container image via `pvr` / Yocto, these arguments are templated
 |---|---|
 | `PV_NETWORK_POOL` | `network.pool` (also sets `network.mode = "pool"`) |
 | `PV_NETWORK_HOSTNAME` | `network.hostname` |
-| `PV_NETWORK_IP` | `network.interfaces[0].ipv4_address` |
-| `PV_NETWORK_MAC` | `network.interfaces[0].mac_address` |
+| `PV_NETWORK_IP` | `network.ip` |
+| `PV_NETWORK_MAC` | `network.mac` |
 
 ## Lease Lifecycle
 
@@ -104,11 +96,11 @@ Leases are keyed by `(pool_name, container_name)` and held in each pool's in-mem
 
 | Event | Lease behavior |
 |---|---|
-| First start of a pool-using container | New lease allocated from `next_ip`, or reserved to a static IP. Deterministic MAC derived if none provided. |
-| `pvcontrol containers stop` / `start` | Lease preserved. The start path's `pv_ipam_allocate` finds the existing lease and reuses it. |
+| First start of a pool-using container | New lease on the first free address from `next_ip`, wrapping once to the bottom of the subnet, or reserved to a static IP. Deterministic MAC derived if none provided. |
+| `pvcontrol containers stop` / `start`, start of a `STAGED` container | Lease preserved. The next start reuses the container's lease: `pv_ipam_allocate` finds it by name, `pv_ipam_reserve` accepts a static IP the container already holds. |
 | Auto-recovery restart (immediate and delayed) | Same — lease is reused. |
-| Platform teardown (state transition, reboot, rollback) | Lease released in `pv_platform_free`. |
-| IPAM alloc failure mid-start (e.g. static IP collision) | Any partial leases for the platform are released in the `ipam_error` rollback path. |
+| Platform teardown (state transition, reboot, rollback) | Lease released in `pv_platform_free`, only by a platform that started and took it. |
+| IPAM alloc failure mid-start (e.g. static IP collision) | Leases this start attempt took are released. A lease kept from an earlier start is kept, so a failed restart never hands the container's address to another one. |
 
 ## Backend plugin hooks
 
@@ -124,9 +116,10 @@ Each enumerated address is routed into `pv_ipam_reserve_static(ip, source)`:
 
 | Address | Disposition |
 |---------|-------------|
-| Inside a pool's subnet | Leased to that pool, tagged `pv:static:<source>`, so `is_ip_available()` skips it |
+| Inside a pool's subnet | Leased to that pool as a backend lease (kind `PV_LEASE_BACKEND`, named after its source container), so `is_ip_available()` skips it and no container can claim it by name |
 | Outside every pool's subnet | Logged at DEBUG, ignored |
 | Equal to a pool's gateway | Logged at WARN, not reserved |
+| Equal to a pool's network or broadcast address (prefix 30 or shorter) | Logged at WARN, not reserved |
 | Already leased | Skipped |
 
 ## NAT backend
@@ -148,6 +141,15 @@ Bridge creation itself uses netlink.
 | `pool` field references an undefined pool | Refuse at `pv_platform_start`: `refusing to start, triggering rollback if in try-boot`. Bubbles up to rollback/reboot. |
 | Baked `lxc.net.*` in a pool-using container | Refuse via the LXC plugin's `validate_config` hook. Bubbles up to rollback/reboot. |
 | Static IP outside pool subnet | Refuse at `pv_platform_start`. Bubbles up. |
-| Static IP already in use | Refuse at `pv_platform_start`. Bubbles up. |
+| Static IP with a prefix length other than the pool's | Refuse at `pv_platform_start`. Bubbles up. |
+| Static IP leased to another container | Refuse at `pv_platform_start`. Bubbles up. |
+| Static IP reserved by a container's backend config | Refuse at `pv_platform_start`. Bubbles up. |
+| Static IP is the pool's gateway | Refuse at `pv_platform_start`. Bubbles up. |
+| Static IP is the pool's network or broadcast address (prefix 30 or shorter; a /31 or /32 has neither) | Refuse at `pv_platform_start`. Bubbles up. |
+| Container already holds another IP in the pool | Refuse at `pv_platform_start`. Bubbles up. |
 | Pool exhausted (no free IPs) | Refuse at `pv_platform_start`. Bubbles up. |
 | NAT setup fails | Logged as WARN; the pool is still usable for same-pool traffic. |
+
+**Changed:** A static IP (`network.ip`) whose prefix length differs from the pool's (for example `10.77.0.5/16` in a `/24` pool) used to be passed through as written. Pantavisor now refuses the start (triggering rollback if the revision is in `TESTING`). Use either a bare address (`10.77.0.5`) or the pool's prefix length (`10.77.0.5/24`).
+
+The network model also refuses a container with two interfaces in one pool. This is an internal safeguard: `run.json` declares one interface, so it is not reachable from it.

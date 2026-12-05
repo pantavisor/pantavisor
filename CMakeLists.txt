@@ -672,6 +672,16 @@ add_executable(test-pv-fs
 			utils/pvsignals.c utils/pvsignals.h
 )
 install(TARGETS test-pv-fs DESTINATION bin)
+
+add_executable(test-pv-ipam
+			ipam.test.c
+			ipam.c ipam.h
+)
+install(TARGETS test-pv-ipam DESTINATION bin)
 ENDIF()
 
 enable_testing()
+
+IF(PANTAVISOR_TESTS)
+add_test(NAME ipam COMMAND test-pv-ipam)
+ENDIF()

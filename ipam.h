@@ -32,8 +32,16 @@
 // Pool types
 typedef enum { POOL_TYPE_BRIDGE, POOL_TYPE_MACVLAN } pv_pool_type_t;
 
+// Who holds a lease: a container that started with a pool interface, or a
+// static address found in a container's backend config (e.g. a hard-coded
+// lxc.net.N.ipv4.address), held only so the allocator never hands it out
+typedef enum { PV_LEASE_CONTAINER, PV_LEASE_BACKEND } pv_lease_kind_t;
+
 // IP lease - tracks allocated IPs
 struct pv_ip_lease {
+	pv_lease_kind_t kind;
+	// Container that holds the lease; for a backend lease, the platform
+	// whose config holds the address (never matched as a container)
 	char *container_name;
 	uint32_t ip; // Network byte order
 	bool in_use;
@@ -67,13 +75,20 @@ typedef enum {
 struct pv_platform_network_iface {
 	char *name; // Container-side interface (e.g., "eth0")
 	char *pool; // Pool name from device.json
-	char *ipv4_address; // Assigned IP in CIDR notation
+	// Assigned IP in CIDR notation. Set only by pv_platform_start once this
+	// platform holds the lease: pv_platform_free releases by name only when
+	// it is set, so a platform that never started never releases the lease
+	// of a running platform of the same name
+	char *ipv4_address;
 	char *ipv4_gateway; // Gateway IP
 	char *bridge; // Host bridge name
 	char *veth_host; // Host-side veth name
 	char *mac_address; // MAC address
 	char *static_ip; // Static IP override from run.json (optional)
 	char *static_mac; // Static MAC override from run.json (optional)
+	// The current start attempt added the lease (it did not reuse one kept
+	// from an earlier start): only such a lease is released if it fails
+	bool lease_acquired;
 	struct dl_list list; // pv_platform_network_iface
 };
 
@@ -108,16 +123,34 @@ struct pv_ip_pool *pv_ipam_add_pool(const char *name, pv_pool_type_t type,
 // Find a pool by name
 struct pv_ip_pool *pv_ipam_find_pool(const char *name);
 
-// Allocate an IP from a pool for a container
-// Returns allocated IP in CIDR notation (e.g., "10.0.3.2/24") or NULL on failure
-char *pv_ipam_allocate(const char *pool_name, const char *container_name);
+// Allocate an IP from a pool for a container, or return the lease it already
+// holds there. Returns the IP in CIDR notation (e.g., "10.0.3.2/24") or NULL
+// on failure; on success *acquired is true if this call added the lease,
+// false if it reused one
+char *pv_ipam_allocate(const char *pool_name, const char *container_name,
+		       bool *acquired);
 
-// Reserve a specific IP in a pool (for static configs)
-// Returns 0 on success, -1 if IP already taken or not in pool
+// Reserve a specific IP in a pool (for static configs). A container holds at
+// most one lease per pool. Returns 0 on success, also when container_name
+// already holds that IP in the pool; then *acquired is true if this call
+// added the lease, false if it reused one. ip_cidr is a bare address
+// ("10.0.3.5") or one whose prefix length equals the pool's ("10.0.3.5/24").
+// Returns -1 (logged) if the prefix differs, if the IP is not in the pool, is
+// the gateway, is the network or broadcast address (prefix 30 or shorter),
+// is held by another lease, if container_name already holds another IP in
+// the pool, or on allocation failure.
 int pv_ipam_reserve(const char *pool_name, const char *container_name,
-		    const char *ip_cidr);
+		    const char *ip_cidr, bool *acquired);
 
-// Release an IP back to the pool
+// Format the lease container_name holds in the pool as "<ip>/<pool prefix>",
+// the address its backend gets. Call it after a successful pv_ipam_reserve,
+// so it can only describe a reserved lease. Returns a new string, or NULL
+// (logged) if the pool is unknown, the container holds no lease in it or on
+// allocation failure.
+char *pv_ipam_static_cidr(const char *pool_name, const char *container_name);
+
+// Release the lease container_name holds in the pool (backend leases are
+// never released by name)
 void pv_ipam_release(const char *pool_name, const char *container_name);
 
 // Reserve a static IP inside the pool that matches it, without attributing
@@ -125,10 +158,11 @@ void pv_ipam_release(const char *pool_name, const char *container_name);
 // handing out an address that some other component (e.g. a container with
 // a hard-coded lxc.net.N.ipv4.address) already claims. Returns 0 if the
 // IP was successfully reserved (or was already reserved), or -1 if the IP
-// is not in any pool's subnet.
+// is not in any pool's subnet, is a pool gateway, network or broadcast
+// address (prefix 30 or shorter), or on allocation failure.
 int pv_ipam_reserve_static(uint32_t ip_network_order, const char *source);
 
-// Get the lease for a container in a pool
+// Get the lease a container holds in a pool (backend leases never match)
 struct pv_ip_lease *pv_ipam_get_lease(const char *pool_name,
 				      const char *container_name);
 
@@ -142,7 +176,8 @@ char *pv_ipam_generate_mac(uint32_t ip);
 // Parse CIDR notation (e.g., "10.0.3.0/24") into subnet and mask
 int pv_ipam_parse_cidr(const char *cidr, uint32_t *subnet, uint32_t *mask);
 
-// Format IP address to string
+// Format IP address (network byte order) to a new string, or NULL when out
+// of memory
 char *pv_ipam_ip_to_str(uint32_t ip);
 
 // Check if IP is in subnet
@@ -150,6 +185,15 @@ bool pv_ipam_ip_in_subnet(uint32_t ip, uint32_t subnet, uint32_t mask);
 
 // Create platform network config
 struct pv_platform_network *pv_platform_network_new(pv_net_mode_t mode);
+
+// Free the values an interface got when its platform started (address,
+// gateway, bridge, MAC) and reset them to NULL
+void pv_platform_network_iface_clear(struct pv_platform_network_iface *iface);
+
+// Return the name of a pool that two interfaces of net use, or NULL if each
+// interface has a pool of its own. A container holds one lease per pool, so
+// such interfaces would share an address and a MAC.
+const char *pv_platform_network_shared_pool(struct pv_platform_network *net);
 
 // Free platform network config
 void pv_platform_network_free(struct pv_platform_network *net);
