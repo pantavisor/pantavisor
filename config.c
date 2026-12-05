@@ -95,9 +95,9 @@ typedef enum {
 
 // default list
 #define BOOTLOADER_A_PART_DEF "fitA"
-#define BOOTLOADER_A_MOUNT_POINT_DEF "/var/run/a"
+#define BOOTLOADER_A_MOUNT_POINT_DEF "/run/pantavisor/esp_a"
 #define BOOTLOADER_B_PART_DEF "fitB"
-#define BOOTLOADER_B_MOUNT_POINT_DEF "/var/run/b"
+#define BOOTLOADER_B_MOUNT_POINT_DEF "/run/pantavisor/esp_b"
 #define CACHE_DEVMETADIR_DEF "/storage/cache/devmeta"
 #define CACHE_USRMETADIR_DEF "/storage/cache/meta"
 #define CREDS_HOST_DEF "api.pantahub.com"
