@@ -57,6 +57,7 @@ struct pv_efiab {
 	struct pv_efi_esp esp_b;
 	struct pv_efi_esp *active;
 	struct pv_efi_esp *inactive;
+	bool degraded;
 };
 
 static struct pv_efiab efiab = { 0 };
@@ -123,6 +124,15 @@ int pv_efiab_init()
 		pv_log(ERROR, "No active ESP detected, something goes wrong"
 			      "cannot initialize the system");
 		return -1;
+	}
+
+	if (pv_efi_esp_read_rev(efiab.active) != 0)
+		return -1;
+
+	if (pv_efi_esp_read_rev(efiab.inactive) != 0) {
+		pv_log(WARN, "slot %c can't be read, updates are disabled",
+		       pv_efi_slot_to_char(efiab.inactive->slot));
+		efiab.degraded = true;
 	}
 
 	if (pv_efiab_check_boot_var(&efiab.esp_a) != 0 ||
@@ -278,6 +288,13 @@ out:
 
 int pv_efiab_install_update(char *rev)
 {
+	if (efiab.degraded) {
+		pv_log(ERROR,
+		       "slot %c couldn't be read at boot, not installing %s",
+		       pv_efi_slot_to_char(efiab.inactive->slot), rev);
+		return -1;
+	}
+
 	const char *new = pv_efiab_sha_from_state(pv_update_get_state());
 	if (!new) {
 		pv_log(ERROR, "no uki sha for revision %s", rev);

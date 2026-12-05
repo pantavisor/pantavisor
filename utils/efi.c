@@ -618,6 +618,13 @@ int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
 	if (pv_efi_esp_set_device_path(esp) != 0)
 		return -1;
 
+	return 0;
+}
+
+int pv_efi_esp_read_rev(struct pv_efi_esp *esp)
+{
+	memset(esp->rev, 0, sizeof(esp->rev));
+
 	if (pv_efi_esp_mount(esp, false) != 0) {
 		pv_log(ERROR, "couldn't mount esp %s at %s", esp->name,
 		       esp->mount);
@@ -626,8 +633,6 @@ int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot)
 
 	char path[PATH_MAX] = { 0 };
 	SNPRINTF_WTRUNC(path, sizeof(path), "%s/" PV_EFI_ESP_REV, esp->mount);
-
-	memset(esp->rev, 0, sizeof(esp->rev));
 
 	if (pv_fs_file_read_to_buf(path, esp->rev, sizeof(esp->rev) - 1) < 0)
 		esp->rev[0] = '\0';

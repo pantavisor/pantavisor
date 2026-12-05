@@ -74,6 +74,7 @@ struct pv_efi_esp {
 };
 
 int pv_efi_esp_init(struct pv_efi_esp *esp, enum pv_efi_slot slot);
+int pv_efi_esp_read_rev(struct pv_efi_esp *esp);
 int pv_efi_esp_mount(struct pv_efi_esp *esp, bool write);
 int pv_efi_esp_umount(struct pv_efi_esp *esp);
 int pv_efi_esp_write_rev(struct pv_efi_esp *esp, const char *rev);
