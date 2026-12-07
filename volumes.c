@@ -877,6 +877,14 @@ int pv_volume_mount(struct pv_volume *v)
 
 	pv_log(DEBUG, "mounting '%s' from platform '%s'", v->name, partname);
 
+	bool has_perms = pv_volume_perms_any(&v->perms);
+	bool perms_ignored =
+		(v->type == VOL_LOOPIMG) || pv_volume_perms_name_ignored(name);
+	if (has_perms && perms_ignored) {
+		pv_log(WARN, "ignoring owner/mode for volume '%s' (%s)",
+		       v->name, pv_volume_type_str(v->type));
+	}
+
 	switch (v->type) {
 	case VOL_LOOPIMG:
 		fstype = strrchr(v->name, '.');
@@ -996,8 +1004,26 @@ int pv_volume_mount(struct pv_volume *v)
 			break;
 		}
 
-		pv_fs_mkdir_p(mntpoint, 0755);
-		ret = mount("none", mntpoint, "tmpfs", 0, NULL);
+		{
+			const char *tmpfs_opts = NULL;
+			char opts_buf[128];
+
+			if (has_perms && !perms_ignored) {
+				int opts_len = pv_volume_perms_tmpfs_opts(
+					&v->perms, opts_buf, sizeof(opts_buf));
+				if (opts_len < 0) {
+					pv_log(ERROR,
+					       "cannot format tmpfs mount options for volume '%s'",
+					       v->name);
+					goto out;
+				}
+				if (opts_len > 0)
+					tmpfs_opts = opts_buf;
+			}
+
+			pv_fs_mkdir_p(mntpoint, 0755);
+			ret = mount("none", mntpoint, "tmpfs", 0, tmpfs_opts);
+		}
 		break;
 	default:
 		pv_log(WARN, "unknown volume type %d", v->type);
@@ -1008,6 +1034,17 @@ int pv_volume_mount(struct pv_volume *v)
 		pv_log(ERROR, "error mounting '%s' (%s) at '%s' -> %s", path,
 		       pv_volume_type_str(v->type), mntpoint, strerror(errno));
 		goto out;
+	}
+
+	if (has_perms && !perms_ignored &&
+	    (v->type == VOL_PERMANENT || v->type == VOL_REVISION ||
+	     (v->type == VOL_BOOT && disk_name))) {
+		// A volume whose owner/mode cannot be applied still mounts as
+		// before: the container starts, and only its writes may fail.
+		if (pv_volume_perms_apply(mntpoint, &v->perms) < 0)
+			pv_log(ERROR,
+			       "could not apply owner/mode to '%s' (%s) at '%s', mounted as is",
+			       path, pv_volume_type_str(v->type), mntpoint);
 	}
 
 	pv_log(DEBUG, "mounted '%s' (%s) at '%s'", path,

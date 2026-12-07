@@ -385,6 +385,8 @@ add_executable(pantavisor
 			version.h
 			volumes.c
 			volumes.h
+			volumes_perms.c
+			volumes_perms.h
 			wall.c
 			wall.h
 			wdt.c
@@ -672,6 +674,16 @@ add_executable(test-pv-fs
 			utils/pvsignals.c utils/pvsignals.h
 )
 install(TARGETS test-pv-fs DESTINATION bin)
+
+add_executable(test-pv-volumes-perms
+			volumes_perms.test.c
+			volumes_perms.c volumes_perms.h
+)
+install(TARGETS test-pv-volumes-perms DESTINATION bin)
 ENDIF()
 
 enable_testing()
+
+IF(PANTAVISOR_TESTS)
+add_test(NAME volumes-perms COMMAND test-pv-volumes-perms)
+ENDIF()

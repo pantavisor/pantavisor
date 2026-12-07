@@ -25,6 +25,8 @@ There a three types of persistence options:
 
 Storage can be linked to a [storage disk](storage.md#disks).
 
+A storage volume can also set optional `uid`, `gid` (integers) and `mode` (octal string, e.g. `"0750"`) so containers running as a non-root user can write to their volumes without an `lxc.hook.pre-start` hook. Pantavisor applies them to the volume's top directory on every mount (or as `tmpfs` mount options for `boot` volumes without a disk), without recursing into existing files. See [Storage Object](../reference/pantavisor-state-format-v2.md#storage-object) for details, ignored volume types, and older Pantavisor compatibility.
+
 ### Remount Policies
 
 After mounting the rootfs and additional volumes, Pantavisor can perform one to many remount operations. These operations can be defined either at a [global level](../reference/pantavisor-state-format-v2.md#4-infrastructure-devicejson) or [per container](../reference/pantavisor-state-format-v2.md#7-container-containerrunjson).
