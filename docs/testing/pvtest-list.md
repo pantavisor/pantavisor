@@ -57,7 +57,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 | `local/runtime/large-state-json` | Large State JSON (100+ containers) | |
 | `local/runtime/container-groups-startup` | Container Groups and Startup Order | |
 | `local/runtime/container-storage-persistence` | Container Storage Persistence | |
-| `local/runtime/storage-owner-mode` | Permanent volume `uid`/`gid`/`mode` in `run.json`: non-root container writes to it, and an update changing `uid`/`gid`/`mode` updates the existing volume without recursing (golden `output` must be generated on a device) | |
+| `local/runtime/storage-owner-mode` | Permanent volume `uid`/`gid`/`mode` in `run.json`: non-root container writes to it, and an update changing `uid`/`gid`/`mode` updates the existing volume without recursing | ✓ |
 | `local/runtime/config-overlay` | Configuration Overlay | |
 | `local/runtime/resource-constraints` | Resource Constraints (CPU/Mem) | |
 | `local/runtime/status-goal-success-failure` | Status Goal Success and Failure | ✓ |

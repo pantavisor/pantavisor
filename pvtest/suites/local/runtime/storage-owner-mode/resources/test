@@ -76,7 +76,8 @@ configure_app() {
 		echo "lxc.mount.entry = /volumes/pv-example-app/test-data data none bind,rw,create=dir 0 0"
 		echo "lxc.init.uid = $uid"
 		echo "lxc.init.gid = $gid"
-		echo "lxc.init.cmd = /bin/sh -c 'id -u > /data/$probe && exec sleep 3600'"
+		# LXC splits lxc.init.cmd itself and only honours double quotes
+		echo "lxc.init.cmd = /bin/sh -c \"id -u > /data/$probe && exec sleep 3600\""
 	} >> pv-example-app/lxc.container.conf
 
 	pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null 2>&1
@@ -95,7 +96,7 @@ assert() {
 
 check_dir_stat() {
 	expected="$1"
-	actual="$(pventer -c pv-example-app stat -c '%u:%g %a' /data 2>/dev/null | tr -d '\r')"
+	actual="$(pventer -c pv-example-app stat -c %u:%g:%a /data 2>/dev/null | tr -d '\r')"
 	[ "$actual" = "$expected" ]
 }
 
@@ -109,7 +110,7 @@ check_probe_content() {
 check_file_owner() {
 	file="$1"
 	expected="$2"
-	actual="$(pventer -c pv-example-app stat -c '%u:%g' "/data/$file" 2>/dev/null | tr -d '\r')"
+	actual="$(pventer -c pv-example-app stat -c %u:%g "/data/$file" 2>/dev/null | tr -d '\r')"
 	[ "$actual" = "$expected" ]
 }
 
@@ -119,7 +120,7 @@ modified=1
 post_and_wait storage-owner-mode-u10001 || exit 1
 wait_for_value "pventer -c pv-example-app test -f /data/written-by-10001 && echo ok" ok 30 > /dev/null 2>&1 \
 	|| { echo "ERROR: probe file written-by-10001 not created" >&2; exit 1; }
-assert "/data owned by 10001:10001 mode 750" check_dir_stat "10001:10001 750"
+assert "/data owned by 10001:10001 mode 750" check_dir_stat "10001:10001:750"
 assert "non-root uid 10001 wrote probe file" check_probe_content written-by-10001 10001
 
 echo "== step 2: update permanent volume to uid 10002 (mode 0700) =="
@@ -127,7 +128,7 @@ configure_app 10002 10002 0700 written-by-10002
 post_and_wait storage-owner-mode-u10002 || exit 1
 wait_for_value "pventer -c pv-example-app test -f /data/written-by-10002 && echo ok" ok 30 > /dev/null 2>&1 \
 	|| { echo "ERROR: probe file written-by-10002 not created" >&2; exit 1; }
-assert "/data updated to 10002:10002 mode 700" check_dir_stat "10002:10002 700"
+assert "/data updated to 10002:10002 mode 700" check_dir_stat "10002:10002:700"
 assert "non-root uid 10002 wrote probe file" check_probe_content written-by-10002 10002
 assert "existing file kept original owner 10001:10001 (no recursion)" check_file_owner written-by-10001 "10001:10001"
 

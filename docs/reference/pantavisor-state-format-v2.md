@@ -237,6 +237,7 @@ Defines persistence, placement, and optional top-directory ownership and permiss
 
 **Behavior:**
 *   Unset `uid`, `gid`, or `mode` fields keep the existing defaults (root and `0755` for directory volumes; kernel tmpfs defaults, including `1777`, for `boot` volumes without a disk).
+*   Removing `uid`, `gid`, or `mode` in a later revision does not change an existing `permanent` volume back to root and `0755`; it keeps the owner and mode it has. To change them back, set the fields to `0`, `0` and `"0755"`.
 *   If the owner or mode cannot be applied when the volume is mounted, Pantavisor logs an error and mounts the volume as it is: the container still starts, and only its writes may fail.
 *   For bind-mounted directory volumes (`permanent`, `revision`, and `boot` on a disk), Pantavisor opens the volume's top directory with `O_DIRECTORY|O_NOFOLLOW` after every successful mount (not only on creation) and applies `fchown`/`fchmod` only for the fields that are set. Existing files and subdirectories are left alone (no recursion). Because it runs on every mount, changing `uid`, `gid`, or `mode` in a later revision updates an existing `permanent` volume.
 *   For `boot` volumes without a disk (tmpfs), Pantavisor passes the set fields as `uid=`, `gid=`, `mode=` mount options instead of chowning after mount.
