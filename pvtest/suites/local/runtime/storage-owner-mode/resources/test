@@ -1,0 +1,137 @@
+#!/bin/sh
+#
+# A container running as a non-root user (lxc.init.uid / lxc.init.gid) with a
+# permanent storage volume configured with uid, gid, and mode in run.json.
+# Verifies:
+#   1. The non-root container can write to the permanent volume.
+#   2. Updating uid/gid/mode on the same permanent volume re-applies ownership
+#      and permissions on mount so the new uid can write, without recursing
+#      into existing files.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout" || exit 1
+
+orig_run_json="$(mktemp)"
+orig_lxc_conf="$(mktemp)"
+cp pv-example-app/run.json "$orig_run_json"
+cp pv-example-app/lxc.container.conf "$orig_lxc_conf"
+
+modified=0
+
+post_and_wait() {
+	rev="$1"
+	pvr commit -m "$rev" > /dev/null 2>&1
+	pvr post --rev "locals/$rev" > /dev/null 2>&1
+	if ! wait_for_value "pvcontrol devmeta ls | jq -r '.[\"pantavisor.revision\"]'" "locals/$rev" 300 > /dev/null 2>&1 ||
+		! wait_for_value "pvcontrol steps show-progress locals/$rev | jq -r '.status' | sed 's/^UPDATED\$/DONE/'" "DONE" 300 > /dev/null 2>&1; then
+		echo "ERROR: timeout waiting for locals/$rev to finish" >&2
+		return 1
+	fi
+	echo "locals/$rev: finished"
+}
+
+restore_original() {
+	cp "$orig_run_json" pv-example-app/run.json
+	cp "$orig_lxc_conf" pv-example-app/lxc.container.conf
+	pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null 2>&1
+}
+
+cleanup() {
+	rc=$?
+	trap - EXIT
+	if [ "$modified" -eq 1 ]; then
+		restore_original
+		post_and_wait storage-owner-mode-restore >&2 || true
+	fi
+	rm -f "$orig_run_json" "$orig_lxc_conf"
+	exit "$rc"
+}
+trap cleanup EXIT
+
+# $1: uid, $2: gid, $3: mode (octal string), $4: probe filename
+configure_app() {
+	uid="$1"
+	gid="$2"
+	mode="$3"
+	probe="$4"
+
+	tmp="$(mktemp)"
+	jq --argjson uid "$uid" --argjson gid "$gid" --arg mode "$mode" '
+		.restart_policy = "container" |
+		.storage = (.storage // {}) |
+		.storage["test-data"] = {
+			"persistence": "permanent",
+			"uid": $uid,
+			"gid": $gid,
+			"mode": $mode
+		}
+	' "$orig_run_json" > "$tmp"
+	mv "$tmp" pv-example-app/run.json
+
+	grep -v -E '^(lxc\.init\.(uid|gid|cmd)|lxc\.mount\.entry.*test-data)' "$orig_lxc_conf" > pv-example-app/lxc.container.conf
+	{
+		echo "lxc.mount.entry = /volumes/pv-example-app/test-data data none bind,rw,create=dir 0 0"
+		echo "lxc.init.uid = $uid"
+		echo "lxc.init.gid = $gid"
+		echo "lxc.init.cmd = /bin/sh -c 'id -u > /data/$probe && exec sleep 3600'"
+	} >> pv-example-app/lxc.container.conf
+
+	pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null 2>&1
+}
+
+assert() {
+	msg="$1"
+	shift
+	if "$@"; then
+		echo "$msg: yes"
+	else
+		echo "ERROR: assertion failed: $msg" >&2
+		exit 1
+	fi
+}
+
+check_dir_stat() {
+	expected="$1"
+	actual="$(pventer -c pv-example-app stat -c '%u:%g %a' /data 2>/dev/null | tr -d '\r')"
+	[ "$actual" = "$expected" ]
+}
+
+check_probe_content() {
+	file="$1"
+	expected="$2"
+	actual="$(pventer -c pv-example-app cat "/data/$file" 2>/dev/null | tr -d '\r')"
+	[ "$actual" = "$expected" ]
+}
+
+check_file_owner() {
+	file="$1"
+	expected="$2"
+	actual="$(pventer -c pv-example-app stat -c '%u:%g' "/data/$file" 2>/dev/null | tr -d '\r')"
+	[ "$actual" = "$expected" ]
+}
+
+echo "== step 1: non-root uid 10001 writes to permanent volume (mode 0750) =="
+configure_app 10001 10001 0750 written-by-10001
+modified=1
+post_and_wait storage-owner-mode-u10001 || exit 1
+wait_for_value "pventer -c pv-example-app test -f /data/written-by-10001 && echo ok" ok 30 > /dev/null 2>&1 \
+	|| { echo "ERROR: probe file written-by-10001 not created" >&2; exit 1; }
+assert "/data owned by 10001:10001 mode 750" check_dir_stat "10001:10001 750"
+assert "non-root uid 10001 wrote probe file" check_probe_content written-by-10001 10001
+
+echo "== step 2: update permanent volume to uid 10002 (mode 0700) =="
+configure_app 10002 10002 0700 written-by-10002
+post_and_wait storage-owner-mode-u10002 || exit 1
+wait_for_value "pventer -c pv-example-app test -f /data/written-by-10002 && echo ok" ok 30 > /dev/null 2>&1 \
+	|| { echo "ERROR: probe file written-by-10002 not created" >&2; exit 1; }
+assert "/data updated to 10002:10002 mode 700" check_dir_stat "10002:10002 700"
+assert "non-root uid 10002 wrote probe file" check_probe_content written-by-10002 10002
+assert "existing file kept original owner 10001:10001 (no recursion)" check_file_owner written-by-10001 "10001:10001"
+
+echo "== restore: drop overrides =="
+restore_original
+post_and_wait storage-owner-mode-restore || exit 1
+modified=0
