@@ -598,9 +598,9 @@ curl -X GET --unix-socket /pantavisor/pv-ctrl "http://localhost/config2"
 
 ## /drivers
 
-The drivers endpoint lets you list load and unload [managed drivers](../overview/bsp.md#managed-drivers).
+The drivers endpoint lets you list, load and unload the [managed drivers](../overview/bsp.md#managed-drivers) of the calling container. It is only available to containers with the `mgmt` role; others get `403`.
 
-To list drivers referenced by container and their load state:
+To list the calling container's drivers and their load state (`pvcontrol drivers ls`); a container with none gets `[]`:
 
 ```
 curl -X GET --unix-socket /pantavisor/pv-ctrl http://localhost/drivers

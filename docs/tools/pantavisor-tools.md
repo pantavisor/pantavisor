@@ -96,6 +96,11 @@ pvcontrol daemons start <name>
 pvcontrol daemons stop <name>
 pvcontrol daemons restart <name>
 
+# Drivers of the calling container
+pvcontrol drivers ls                 # module status and CDI spec of each driver
+pvcontrol drivers load [name]        # load manual drivers
+pvcontrol drivers unload [name]
+
 # Status signals (sent by a container to signal readiness)
 pvcontrol signal ready               # signal container is ready
 

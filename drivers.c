@@ -238,7 +238,7 @@ char *pv_drivers_state_all(struct pv_platform *p)
 	struct pv_platform_driver *d, *tmp;
 
 	if (!p || dl_list_empty(&p->drivers))
-		return strdup("{}");
+		return strdup("[]");
 
 	pv_json_ser_init(&js, 4096);
 
