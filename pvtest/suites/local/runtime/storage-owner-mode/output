@@ -1,0 +1,11 @@
+== step 1: non-root uid 10001 writes to permanent volume (mode 0750) ==
+locals/storage-owner-mode-u10001: finished
+/data owned by 10001:10001 mode 750: yes
+non-root uid 10001 wrote probe file: yes
+== step 2: update permanent volume to uid 10002 (mode 0700) ==
+locals/storage-owner-mode-u10002: finished
+/data updated to 10002:10002 mode 700: yes
+non-root uid 10002 wrote probe file: yes
+existing file kept original owner 10001:10001 (no recursion): yes
+== restore: drop overrides ==
+locals/storage-owner-mode-restore: finished
