@@ -24,6 +24,7 @@
 
 #include "utils/list.h"
 #include "disk/disk.h"
+#include "volumes_perms.h"
 
 #include <stdbool.h>
 
@@ -48,6 +49,7 @@ struct pv_volume {
 	struct pv_platform *plat;
 	struct pv_disk *disk;
 	char *disk_ref; // explicitly requested disk name (NULL = default)
+	struct pv_volume_perms perms;
 	struct dl_list list; // pv_volume
 };
 

@@ -630,6 +630,100 @@ out:
 	return ret;
 }
 
+#define STORAGE_ENTRY_MAX_KEYS 64
+
+static void parse_storage_perm_field(struct pv_volume *v, const char *plat_name,
+				     const char *key, int klen, jsmntok_t *vt,
+				     const char *value)
+{
+	char raw[64];
+	int vlen;
+	bool is_uid;
+	bool is_gid;
+	bool is_mode;
+
+	if (!v || !plat_name || !key || !vt || !value || klen <= 0)
+		return;
+
+	is_uid = pv_str_matches(key, klen, "uid", 3);
+	is_gid = pv_str_matches(key, klen, "gid", 3);
+	is_mode = pv_str_matches(key, klen, "mode", 4);
+	if (!is_uid && !is_gid && !is_mode)
+		return;
+
+	vlen = vt->end - vt->start;
+	if (vlen < 0 || (size_t)vlen >= sizeof(raw)) {
+		pv_log(WARN,
+		       "invalid %.*s for volume '%s' of platform '%s', using default",
+		       klen, key, v->name, plat_name);
+		if (is_uid)
+			v->perms.has_uid = false;
+		else if (is_gid)
+			v->perms.has_gid = false;
+		else
+			v->perms.has_mode = false;
+		return;
+	}
+
+	memcpy(raw, value + vt->start, (size_t)vlen);
+	raw[vlen] = '\0';
+
+	if (is_uid) {
+		if (vt->type != JSMN_PRIMITIVE ||
+		    pv_volume_perms_parse_uid(raw, &v->perms.uid) < 0) {
+			pv_log(WARN,
+			       "invalid uid '%s' for volume '%s' of platform '%s', using default",
+			       raw, v->name, plat_name);
+			v->perms.has_uid = false;
+		} else {
+			v->perms.has_uid = true;
+		}
+	} else if (is_gid) {
+		if (vt->type != JSMN_PRIMITIVE ||
+		    pv_volume_perms_parse_gid(raw, &v->perms.gid) < 0) {
+			pv_log(WARN,
+			       "invalid gid '%s' for volume '%s' of platform '%s', using default",
+			       raw, v->name, plat_name);
+			v->perms.has_gid = false;
+		} else {
+			v->perms.has_gid = true;
+		}
+	} else {
+		if (vt->type != JSMN_STRING ||
+		    pv_volume_perms_parse_mode(raw, &v->perms.mode) < 0) {
+			pv_log(WARN,
+			       "invalid mode '%s' for volume '%s' of platform '%s', using default",
+			       raw, v->name, plat_name);
+			v->perms.has_mode = false;
+		} else {
+			v->perms.has_mode = true;
+		}
+	}
+}
+
+static void parse_storage_perms(struct pv_volume *v, const char *plat_name,
+				const char *value, jsmntok_t *tokv)
+{
+	jsmntok_t **keys;
+
+	if (!v || !value || !tokv)
+		return;
+
+	keys = jsmnutil_get_object_keys(value, tokv);
+	if (!keys)
+		return;
+
+	for (int i = 0; keys[i] && i < STORAGE_ENTRY_MAX_KEYS; i++) {
+		jsmntok_t *kt = keys[i];
+		int klen = kt->end - kt->start;
+
+		parse_storage_perm_field(v, plat_name, value + kt->start, klen,
+					 kt + 1, value);
+	}
+
+	jsmnutil_tokv_free(keys);
+}
+
 static int parse_storage(struct pv_state *s, struct pv_platform *p, char *buf)
 {
 	int tokc, n;
@@ -670,18 +764,22 @@ static int parse_storage(struct pv_state *s, struct pv_platform *p, char *buf)
 		if (pt) {
 			struct pv_volume *v =
 				pv_volume_add_with_disk(s, key, disk);
-			v->plat = p;
-			if (!strcmp(pt, "permanent"))
-				v->type = VOL_PERMANENT;
-			else if (!strcmp(pt, "revision"))
-				v->type = VOL_REVISION;
-			else if (!strcmp(pt, "boot"))
-				v->type = VOL_BOOT;
-			else {
-				pv_log(WARN,
-				       "invalid persistence value '%s' for platform '%s', default to BOOT",
-				       pt, p ? p->name : "(NULL)");
-				v->type = VOL_BOOT;
+			if (v) {
+				v->plat = p;
+				if (!strcmp(pt, "permanent"))
+					v->type = VOL_PERMANENT;
+				else if (!strcmp(pt, "revision"))
+					v->type = VOL_REVISION;
+				else if (!strcmp(pt, "boot"))
+					v->type = VOL_BOOT;
+				else {
+					pv_log(WARN,
+					       "invalid persistence value '%s' for platform '%s', default to BOOT",
+					       pt, p ? p->name : "(NULL)");
+					v->type = VOL_BOOT;
+				}
+				parse_storage_perms(v, p ? p->name : "(NULL)",
+						    value, tokv_t);
 			}
 			free(pt);
 		}
