@@ -407,6 +407,30 @@ static int pv_efiab_bootorder_update(const uint8_t *data, ssize_t len)
 	return ret < 0 ? -1 : 0;
 }
 
+static int pv_efiab_bootorder_sync(void)
+{
+	ssize_t len = 0;
+	uint8_t *data = pv_efi_var_read("BootOrder", PV_EFI_NS, &len);
+
+	if (!data) {
+		if (errno != ENOENT && errno != EIO)
+			return -1;
+
+		return pv_efiab_bootorder_repair();
+	}
+
+	int ret = -1;
+
+	if (pv_efiab_bootorder_ok(data, len))
+		ret = 0;
+	else
+		ret = pv_efiab_bootorder_update(data, len);
+
+	free(data);
+
+	return ret;
+}
+
 static void pv_efiab_move_marker(void)
 {
 	// a power cut in between leaves no marker, never two.
@@ -425,26 +449,7 @@ err:
 
 int pv_efiab_commit_update()
 {
-	int ret = -1;
-	ssize_t len = 0;
-	uint8_t *data = pv_efi_var_read("BootOrder", PV_EFI_NS, &len);
-
-	if (!data) {
-		if (errno != ENOENT && errno != EIO)
-			goto out;
-
-		ret = pv_efiab_bootorder_repair();
-		goto out;
-	}
-
-	if (pv_efiab_bootorder_ok(data, len)) {
-		ret = 0;
-		goto out;
-	}
-
-	ret = pv_efiab_bootorder_update(data, len);
-out:
-	free(data);
+	int ret = pv_efiab_bootorder_sync();
 
 	if (ret == 0) {
 		ret = pv_efi_var_unset("BootNext", PV_EFI_NS);
@@ -595,9 +600,14 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 	}
 
 	// normal boot
-	if (strcmp(slot_rev, pv_done))
+	if (strcmp(slot_rev, pv_done)) {
 		pv_log(WARN, "slot %c rev %s != committed %s, using slot rev",
 		       slot, slot_rev, pv_done);
+	} else if (pv_efiab_bootorder_sync() != 0) {
+		pv_log(WARN,
+		       "couldn't set BootOrder, slot %c may not boot first",
+		       slot);
+	}
 
 	return pv_efiab_set_rev_out(pv_rev_out, slot_rev);
 }
