@@ -602,6 +602,12 @@ static void pv_setup_lxc_network(struct lxc_container *c, struct pv_platform *p)
 	}
 }
 
+static void cdi_set(struct lxc_container *c, const char *key, const char *val)
+{
+	if (!c->set_config_item(c, key, val))
+		pv_log(ERROR, "could not set %s = %s", key, val);
+}
+
 // Apply what the CDI specs of the container's drivers add, resolved by the
 // core to host paths and hook commands
 static void pv_setup_lxc_cdi(struct pv_platform *p, struct lxc_container *c)
@@ -621,7 +627,7 @@ static void pv_setup_lxc_cdi(struct pv_platform *p, struct lxc_container *c)
 		snprintf(entry, sizeof(entry),
 			 "%s %s none bind,ro,nosuid,create=%s 0 0", m->host,
 			 m->container + 1, m->dir ? "dir" : "file");
-		c->set_config_item(c, "lxc.mount.entry", entry);
+		cdi_set(c, "lxc.mount.entry", entry);
 	}
 
 	allow_key = pv_get_instance()->cgroupv == CGROUP_UNIFIED ?
@@ -632,19 +638,19 @@ static void pv_setup_lxc_cdi(struct pv_platform *p, struct lxc_container *c)
 		snprintf(entry, sizeof(entry),
 			 "%s %s none bind,create=file 0 0", d->host,
 			 d->path + 1);
-		c->set_config_item(c, "lxc.mount.entry", entry);
+		cdi_set(c, "lxc.mount.entry", entry);
 		snprintf(entry, sizeof(entry), "%c %u:%u %s", d->type, d->major,
 			 d->minor, d->perms);
-		c->set_config_item(c, allow_key, entry);
+		cdi_set(c, allow_key, entry);
 	}
 
 	dl_list_for_each(v, &p->cdi->env, struct pv_cdi_env, list)
-		c->set_config_item(c, "lxc.environment", v->kv);
+		cdi_set(c, "lxc.environment", v->kv);
 
 	for (stage = 0; stage < PV_CDI_STAGE_MAX; stage++) {
 		if (p->cdi->hook_cmd[stage])
-			c->set_config_item(c, pv_cdi_stage_lxc_key(stage),
-					   p->cdi->hook_cmd[stage]);
+			cdi_set(c, pv_cdi_stage_lxc_key(stage),
+				p->cdi->hook_cmd[stage]);
 	}
 }
 

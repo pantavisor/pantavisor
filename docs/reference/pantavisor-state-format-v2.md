@@ -133,12 +133,12 @@ A file is a spec only if it is a JSON object with string `cdiVersion` and `kind`
 | `mounts[].containerPath` | Bind mount target, created as a file or directory. | No |
 | `mounts[].options` | Ignored: mounts are always `bind,ro,nosuid`. | n/a |
 | `deviceNodes[].path` | Node path in the container, under `/dev/`. | No |
-| `deviceNodes[].hostPath` | Host node to bind, under `/dev/`; defaults to `path`. A missing node is skipped. | No |
+| `deviceNodes[].hostPath` | Host node to bind, under `/dev/`; defaults to `path`. A missing node is skipped for an optional driver and refuses the start for a required one. | No |
 | `deviceNodes[].permissions` | cgroup access, a subset of `rwm`; defaults to `rwm`. | n/a |
 | `env[]` | `KEY=VALUE` added to the container environment. | No |
 | `hooks[].path` | Hook binary, run on the host; must exist. | Yes |
 | `hooks[].args`, `hooks[].env` | Passed as written; `args[0]` is the program name. | No |
-| `hooks[].timeout` | Seconds before the hook is killed; none if absent. | n/a |
+| `hooks[].timeout` | Seconds before the hook is killed; a positive integer, none if absent. Any other value makes the spec invalid. | n/a |
 
 The medium's mount point is `/volumes/bsp/<volume>` for a spec in a BSP volume and empty for one in the initramfs, so spec paths are written from the root of the medium. Paths must be absolute, without whitespace, backslashes or `..` components. Major and minor numbers come from the host node, not the spec.
 
@@ -150,6 +150,8 @@ Hooks run through `pv-oci-hook`, which feeds each hook the OCI state on stdin, w
 | `createContainer` | `lxc.hook.mount` | `creating` |
 | `poststop` | `lxc.hook.post-stop` | `stopped` |
 | `prestart`, `startContainer`, `poststart` | none: the spec cannot be applied | n/a |
+
+`createContainer` hooks run before Pantavisor's own mount hooks (`hooks_lxc-mount.d`), so they see the container's rootfs before it is remounted.
 
 Hook binaries run in Pantavisor's environment, not the container's, so they must not need a C library the initramfs lacks.
 
@@ -289,7 +291,7 @@ Each key holds an array of driver names from [`bsp/drivers.json`](#3-drivers-bsp
 | `optional` | Before the container starts. | Yes | Logged; the container starts without it. |
 | `manual` | On request, through [`/drivers`](pantavisor-commands.md#drivers). | No | The request fails. |
 
-A name cannot be provided when it has neither modules nor a spec, its modules fail to load, or its spec cannot be applied (invalid field, missing mount source or hook, unsupported hook stage). A failing hook of a required driver aborts the start; of an optional one, it is logged.
+A name cannot be provided when it has neither modules nor a spec, its modules fail to load, or its spec cannot be applied (invalid field, missing mount source or hook, unsupported hook stage), or a required driver's spec names a device node the host lacks. A failing hook of a required driver aborts the start; of an optional one, it is logged.
 
 ### Storage Object
 Defines persistence for specific directories. Keys are paths relative to container root.

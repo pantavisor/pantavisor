@@ -61,8 +61,12 @@ static char **tok_strv(const char *buf, jsmntok_t *arr, jsmntok_t *end)
 		return NULL;
 	t = arr + 1;
 	for (i = 0; i < arr->size && t < end; i++) {
-		if (t->type != JSMN_STRING)
+		if (t->type != JSMN_STRING) {
+			for (char **p = v; *p; p++)
+				free(*p);
+			free(v);
 			return NULL;
+		}
 		v[i] = strndup(buf + t->start, t->end - t->start);
 		t = pv_json_tok_next(t, end);
 	}
@@ -145,6 +149,7 @@ int main(int argc, char **argv)
 	char *buf, *path, **args, **env;
 	jsmntok_t *tokv, *end, *arr, *h, *t;
 	int tokc, i, timeout, ret = 0;
+	bool bad_timeout;
 	bool required;
 
 	if (argc < 3) {
@@ -195,11 +200,12 @@ int main(int argc, char **argv)
 		env = tok_strv(buf, pv_json_tok_member(buf, h, end, "env"),
 			       end);
 		t = pv_json_tok_member(buf, h, end, "timeout");
-		timeout = t ? atoi(buf + t->start) : 0;
+		timeout = t ? (int)strtol(buf + t->start, NULL, 10) : 0;
+		bad_timeout = t && timeout <= 0;
 		t = pv_json_tok_member(buf, h, end, "required");
 		required = !t || buf[t->start] != 'f';
 
-		if (!path || !args || !env ||
+		if (!path || !args || !env || bad_timeout ||
 		    run_hook(path, args, env, timeout, state)) {
 			fprintf(stderr, "pv-oci-hook: %s hook %s failed%s\n",
 				stage, path ? path : "?",

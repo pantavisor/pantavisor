@@ -382,15 +382,14 @@ void pv_drivers_empty(struct pv_state *s)
 	pv_log(DEBUG, "cleared %d drivers", num_obj);
 }
 
-bool pv_drivers_has(const char *match)
+bool pv_drivers_has(struct pv_state *s, const char *match)
 {
-	struct pantavisor *pv = pv_get_instance();
 	struct pv_driver *d;
 
-	if (!match || !pv->state)
+	if (!match || !s)
 		return false;
 
-	dl_list_for_each(d, &pv->state->bsp.drivers, struct pv_driver, list)
+	dl_list_for_each(d, &s->bsp.drivers, struct pv_driver, list)
 	{
 		if (!strcmp(d->alias, match))
 			return true;

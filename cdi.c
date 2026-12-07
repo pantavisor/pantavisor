@@ -20,6 +20,8 @@
  * SOFTWARE.
  */
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -360,8 +362,7 @@ err:
 	return -1;
 }
 
-// A node the board lacks is skipped, not an error: a spec covers a family of
-// boards that do not all have every node
+// A node the board lacks is skipped for an optional driver; a required one fails
 static int cdi_add_devices(struct cdi_ctx *c, jsmntok_t *arr)
 {
 	char *path, *host, *perms;
@@ -394,6 +395,14 @@ static int cdi_add_devices(struct cdi_ctx *c, jsmntok_t *arr)
 		}
 		if (stat(host, &st) ||
 		    (!S_ISCHR(st.st_mode) && !S_ISBLK(st.st_mode))) {
+			if (c->required) {
+				pv_log(ERROR, "driver %s: no device node %s",
+				       c->driver, host);
+				free(path);
+				free(host);
+				free(perms);
+				return -1;
+			}
 			pv_log(WARN,
 			       "driver %s: no device node %s, skipping it",
 			       c->driver, host);
@@ -465,6 +474,25 @@ static int cdi_stage(const char *name)
 	return -1;
 }
 
+// A timeout is a positive whole number of seconds
+static bool cdi_timeout(const char *buf, jsmntok_t *t, int *out)
+{
+	char tmp[16], *end;
+	long v;
+
+	if (t->type != JSMN_PRIMITIVE || t->end - t->start >= (int)sizeof(tmp))
+		return false;
+	snprintf(tmp, sizeof(tmp), "%.*s", t->end - t->start, buf + t->start);
+	if (strspn(tmp, "0123456789") != strlen(tmp) || !*tmp)
+		return false;
+	errno = 0;
+	v = strtol(tmp, &end, 10);
+	if (errno || *end || v <= 0 || v > INT_MAX)
+		return false;
+	*out = v;
+	return true;
+}
+
 static int cdi_add_hooks(struct cdi_ctx *c, jsmntok_t *arr)
 {
 	char host[PATH_MAX];
@@ -507,8 +535,12 @@ static int cdi_add_hooks(struct cdi_ctx *c, jsmntok_t *arr)
 		h->args = cdi_member_strv(c->buf, t, c->end, "args", &bad);
 		h->env = cdi_member_strv(c->buf, t, c->end, "env", &bad);
 		to = pv_json_tok_member(c->buf, t, c->end, "timeout");
-		if (to && to->type == JSMN_PRIMITIVE)
-			h->timeout = atoi(c->buf + to->start);
+		if (to && !cdi_timeout(c->buf, to, &h->timeout)) {
+			pv_log(ERROR, "%s: hook %d has a bad timeout", c->spec,
+			       i);
+			dl_list_add_tail(&c->out->hooks, &h->list);
+			goto err;
+		}
 		dl_list_add_tail(&c->out->hooks, &h->list);
 		if (bad || !h->path || !h->args || !h->env) {
 			pv_log(ERROR, "%s: hook %d has bad args or env",
@@ -656,9 +688,6 @@ int pv_cdi_add_driver(struct pv_platform *p, struct pv_platform_driver *d)
 	if (!path)
 		return 1;
 
-	free(d->cdi_spec);
-	d->cdi_spec = strdup(path);
-
 	if (cdi_spec_load(path, &spec)) {
 		pv_log(ERROR, "driver %s: cannot read %s", d->match, path);
 		goto out;
@@ -686,6 +715,8 @@ int pv_cdi_add_driver(struct pv_platform *p, struct pv_platform_driver *d)
 			goto out_edits;
 	}
 	cdi_merge(p->cdi, c.out, d->match);
+	free(d->cdi_spec);
+	d->cdi_spec = strdup(path);
 	pv_log(DEBUG, "driver %s: applied %s", d->match, path);
 	ret = 0;
 

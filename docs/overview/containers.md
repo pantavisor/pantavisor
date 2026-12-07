@@ -246,9 +246,11 @@ Containers can [reference](../reference/pantavisor-state-format-v2.md#7-containe
 A required or optional driver with a [CDI spec](../reference/pantavisor-state-format-v2.md#cdi-driver-specs) in the BSP also changes the container before it starts. The spec names files to bind-mount read-only where the container's libraries are expected, device nodes to give it, environment variables, and hooks to run. A GPU or NPU container then needs no copy of the driver's userspace and no `LD_LIBRARY_PATH`: it lists the driver and uses the files where the spec puts them. To check what a container got, run from inside it:
 
 ```bash
-grep /volumes/bsp /proc/mounts
-env
+grep squashfs /proc/mounts
+tr '\0' '\n' < /proc/1/environ
 ```
+
+The first shows the files the specs mounted. The second shows the environment they added. The environment is set for the container's init, so read `/proc/1/environ` and not `env`.
 
 A BSP volume should hold only userspace that must match the kernel modules, such as `libcuda`, NVML or `librknnrt`. Runtimes that applications link against and that work across driver releases, such as `libcudart`, belong in the application container.
 
