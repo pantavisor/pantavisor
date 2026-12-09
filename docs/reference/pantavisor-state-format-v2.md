@@ -22,7 +22,7 @@ Pantavisor that installs it ignores keys it does not know and falls back on valu
 | `status_goal` (container or group) | Enum value | `MOUNTED` |
 | `restart_policy` (container or group) | Enum value | `system` |
 | `persistence` (storage object) | Enum value | `boot` |
-| `uid`, `gid`, `mode` (storage object) | Invalid value or type | Default (`root`, `0755`; kernel defaults for tmpfs `boot` volumes) |
+| `uid`, `gid`, `mode` (storage object) | Invalid value or type | Default from [Storage Object](#storage-object) |
 | disk `type` (`disks`, `disks_v2`, `disks_v3`) | Enum value | Disk entry skipped |
 | network pool `type` | Enum value | Pool entry skipped |
 | Any object or container key | Key | Ignored |
@@ -225,26 +225,17 @@ Configures automatic restart behavior when a container crashes. See [Auto-Recove
 | `backoff_policy` | string | `reboot` | Action after `max_retries` exhausted in steady state: `reboot`, `never`, or a duration string (`10min`, `1h`, `30s`). |
 
 ### Storage Object
-Defines persistence, placement, and optional top-directory ownership and permissions for a volume. Keys are volume names (mounted under `/volumes/<container>/<name>`).
+Defines persistence, placement, and the owner and mode of a volume. Keys are volume names, mounted under `/volumes/<container>/<name>`. See [Volume owner and mode](../overview/containers.md#volume-owner-and-mode).
 
 | Key | Value Type | Default | Description |
 |:---|:---|:---:|:---|
-| `persistence` | enum | — | `permanent` (survives updates), `revision` (survives reboots), or `boot` (volatile). |
+| `persistence` | enum | required | `permanent` (survives updates), `revision` (survives reboots), or `boot` (volatile). |
 | `disk` | string | default disk | Logical disk name from `device.json`. |
-| `uid` | integer | `0` (root) | Numeric owner UID (`0` to `4294967294`). |
-| `gid` | integer | `0` (root) | Numeric group GID (`0` to `4294967294`). |
-| `mode` | string | `"0755"` (`"1777"` for tmpfs) | Octal permission mode string (`"0"` to `"07777"`, e.g. `"0750"`). |
+| `uid` | integer | `0` | Owner of the volume's top directory (`0` to `4294967294`). |
+| `gid` | integer | `0` | Group of the volume's top directory (`0` to `4294967294`). |
+| `mode` | string | `"0755"` (`"1777"` for `boot` without `disk`) | Octal mode of the volume's top directory (`"0"` to `"07777"`). |
 
-**Behavior:**
-*   Unset `uid`, `gid`, or `mode` fields keep the existing defaults (root and `0755` for directory volumes; kernel tmpfs defaults, including `1777`, for `boot` volumes without a disk).
-*   Removing `uid`, `gid`, or `mode` in a later revision does not change an existing `permanent` volume back to root and `0755`; it keeps the owner and mode it has. To change them back, set the fields to `0`, `0` and `"0755"`.
-*   If the owner or mode cannot be applied when the volume is mounted, Pantavisor logs an error and mounts the volume as it is: the container still starts, and only its writes may fail.
-*   For bind-mounted directory volumes (`permanent`, `revision`, and `boot` on a disk), Pantavisor opens the volume's top directory with `O_DIRECTORY|O_NOFOLLOW` after every successful mount (not only on creation) and applies `fchown`/`fchmod` only for the fields that are set. Existing files and subdirectories are left alone (no recursion). Because it runs on every mount, changing `uid`, `gid`, or `mode` in a later revision updates an existing `permanent` volume.
-*   For `boot` volumes without a disk (tmpfs), Pantavisor passes the set fields as `uid=`, `gid=`, `mode=` mount options instead of chowning after mount.
-*   `lxc-overlay`, `.bind`, `.data`, and loop images ignore `uid`, `gid`, and `mode` with a warning.
-*   An invalid `uid`, `gid`, or `mode` (wrong JSON type, non-octal mode, out of range) logs a warning and keeps the default; the parser never rejects the revision.
-*   **Older Pantavisor compatibility:** older Pantavisor versions ignore unknown keys silently without warning (there is no refusal mechanism for these keys). Consumers that need non-root volume ownership on older devices must keep their own `lxc.hook.pre-start` hook until a Pantavisor version supporting these fields is running everywhere.
-*   **`pvr` support:** automatically populating `uid`/`gid` from a Docker `USER` directive in `pvr app add` is out of scope for Pantavisor and is tracked as a separate `pvr` follow-up.
+`uid`, `gid` and `mode` are ignored, with a warning, on `lxc-overlay`, on volumes whose name ends in `.bind` or `.data`, and on loop images.
 
 ### Service Requirements
 Under the `services` key in `run.json`.
