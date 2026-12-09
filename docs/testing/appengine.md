@@ -30,11 +30,3 @@ test script can be run by hand.
 Manual mode (`-m`) opens a console in the appengine container itself without starting
 Pantavisor, which is handy to start Pantavisor by hand when it crashes or fails to reach
 READY.
-
-## Docker options of the appengine container
-
-`pvtest/host/host-docker` starts each appengine container with `--security-opt
-systempaths=unconfined`. LXC writes `/proc/sys/net/ipv6/conf/VETH/disable_ipv6` (VETH is the veth name) when it
-creates a pool veth. With Docker's default read-only `/proc/sys`, every container that
-uses a network pool fails to start with "Read-only file system - Failed to disable IPv6
-link-local addresses for veth". Keep the option when changing the host options.
