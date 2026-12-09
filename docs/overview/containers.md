@@ -25,7 +25,30 @@ There a three types of persistence options:
 
 Storage can be linked to a [storage disk](storage.md#disks).
 
-A storage volume can also set optional `uid`, `gid` (integers) and `mode` (octal string, e.g. `"0750"`) so containers running as a non-root user can write to their volumes without an `lxc.hook.pre-start` hook. Pantavisor applies them to the volume's top directory on every mount (or as `tmpfs` mount options for `boot` volumes without a disk), without recursing into existing files. See [Storage Object](../reference/pantavisor-state-format-v2.md#storage-object) for details, ignored volume types, and older Pantavisor compatibility.
+#### Volume owner and mode
+
+A container whose init runs as a non-root user needs a volume it can write to. Set the owner and mode of the volume in `run.json`:
+
+```json
+"storage": {
+    "data": {"persistence": "permanent", "uid": 10001, "gid": 10001, "mode": "0750"}
+}
+```
+
+and run the container as that user in its LXC configuration:
+
+```
+lxc.init.uid = 10001
+lxc.init.gid = 10001
+```
+
+Pantavisor applies them to the top directory of the volume each time it mounts it. Files already in the volume keep their owner and mode. A later revision that changes the values updates an existing `permanent` volume. A later revision that drops them leaves the volume as it is. Set `0`, `0` and `"0755"` to return it to root.
+
+If the owner or mode cannot be applied, Pantavisor logs an error and mounts the volume anyway. The container starts, and its writes to the volume may fail.
+
+Pantavisor versions without this feature ignore these keys. A container that can run on such a version still needs its own `lxc.hook.pre-start` hook to change the owner of its volumes.
+
+[Storage Object](../reference/pantavisor-state-format-v2.md#storage-object) lists the valid values and the volumes that ignore them.
 
 ### Remount Policies
 
