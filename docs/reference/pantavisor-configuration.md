@@ -73,13 +73,15 @@ This table contains the currently supported list of configuration keys, sorted a
 | `PH_UPDATER_INTERVAL` | time (in seconds) | `5` | set time between [Pantacor Hub](../overview/remote-control.md#pantacor-hub) [update](../overview/updates.md), register or claim requests |
 | `PH_UPDATER_NETWORK_TIMEOUT` | time (in seconds) | `120` | set time before [rollback](../overview/updates.md#error) if device cannot communicate with [Pantacor Hub](../overview/remote-control.md#pantacor-hub) |
 | `PH_UPDATER_TRANSFER_MAX_COUNT` | number of transfers | `5` | set maximum number of simultaneous object transfers to and from [Pantacor Hub](../overview/remote-control.md#pantacor-hub) during [updating](../overview/updates.md) and [syncing](../overview/remote-control.md#pantacor-hub-client) |
+| `PV_BOOTLOADER_A_MOUNT_POINT` | path | `/run/pantavisor/esp_a` | mount point of the "A" boot partition in [uefi-ab](../overview/bsp.md#uefi-ab) mode |
+| `PV_BOOTLOADER_A_PART_NAME` | string | `fitA` | name of the partition to use as "A" in [uboot-ab](../overview/bsp.md#uboot-ab) and [uefi-ab](../overview/bsp.md#uefi-ab) mode; the former name `PV_BOOTLOADER_UBOOTAB_A_NAME` is still accepted |
+| `PV_BOOTLOADER_B_MOUNT_POINT` | path | `/run/pantavisor/esp_b` | mount point of the "B" boot partition in [uefi-ab](../overview/bsp.md#uefi-ab) mode |
+| `PV_BOOTLOADER_B_PART_NAME` | string | `fitB` | name of the partition to use as "B" in [uboot-ab](../overview/bsp.md#uboot-ab) and [uefi-ab](../overview/bsp.md#uefi-ab) mode; the former name `PV_BOOTLOADER_UBOOTAB_B_NAME` is still accepted |
 | `PV_BOOTLOADER_FITCONFIG` | string | empty | set FIT configuration name |
 | `PV_BOOTLOADER_MTD_ENV` | string | empty | set MTD name for bootloader env |
 | `PV_BOOTLOADER_MTD_ONLY` | `0` or `1` | `0` | enable MTD for bootloader env |
 | `PV_BOOTLOADER_TRYING_ENV` | `part:<n>:<path>`, `ubi::<path>`, `LABEL=<x>:<path>` or `UUID=<x>:<path>` | empty | location of the U-Boot `pv.env` file that [devmode](../overview/devmode.md) clears; empty probes `LABEL=boot`, then the storage root; see [bootloader](../overview/bsp.md#where-pv_trying-is-stored) |
-| `PV_BOOTLOADER_TYPE` | `uboot`, `uboot-ab`, `uboot-pvk`, `rpiab` or `grub` | `uboot` | set [bootloader](../overview/bsp.md#bootloader) type |
-| `PV_BOOTLOADER_UBOOTAB_A_NAME` | string | `fitA` | name of the partition to use as "A" in uboot-ab mode |
-| `PV_BOOTLOADER_UBOOTAB_B_NAME` | string | `fitB` | name of the partition to use as "B" in uboot-ab mode |
+| `PV_BOOTLOADER_TYPE` | `uboot`, `uboot-ab`, `uboot-pvk`, `rpiab`, `grub` or `uefi-ab` | `uboot` | set [bootloader](../overview/bsp.md#bootloader) type |
 | `PV_BOOTLOADER_UBOOTAB_ENV_BAK_NAME` | string | empty | name of the partition where the uboot environment is backed up |
 | `PV_BOOTLOADER_UBOOTAB_ENV_NAME` | string | empty | name  of the partition where the uboot environment is stored |
 | `PV_BOOTLOADER_UBOOTAB_ENV_OFFSET` | offset in bytes | `0` | environment offset from the beginning of the partition |
@@ -216,13 +218,15 @@ The **Command** column is currently unreachable. The only command that mutates c
 | `PH_UPDATER_INTERVAL`                | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ |
 | `PH_UPDATER_NETWORK_TIMEOUT`         | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ |
 | `PH_UPDATER_TRANSFER_MAX_COUNT`      | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ |
+| `PV_BOOTLOADER_A_MOUNT_POINT`        | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| `PV_BOOTLOADER_A_PART_NAME`          | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| `PV_BOOTLOADER_B_MOUNT_POINT`        | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| `PV_BOOTLOADER_B_PART_NAME`          | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_FITCONFIG`            | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_MTD_ENV`              | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_MTD_ONLY`             | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_TRYING_ENV`           | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_TYPE`                 | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
-| `PV_BOOTLOADER_UBOOTAB_A_NAME`       | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
-| `PV_BOOTLOADER_UBOOTAB_B_NAME`       | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_UBOOTAB_ENV_BAK_NAME` | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_UBOOTAB_ENV_NAME`     | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `PV_BOOTLOADER_UBOOTAB_ENV_OFFSET`   | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ |

@@ -538,18 +538,27 @@ static int parse_bsp(struct pv_state *s, char *value, int n)
 
 	s->bsp.config =
 		pv_json_get_value_toplevel(buf, "initrd_config", tokv, tokc);
-	s->bsp.img.ut.fit = pv_json_get_value_toplevel(buf, "fit", tokv, tokc);
-	if (!s->bsp.img.ut.fit) {
-		s->bsp.img.rpiab.bootimg =
-			pv_json_get_value_toplevel(buf, "rpiab", tokv, tokc);
+	// only uefi-ab boots a UKI; other types use fit/rpiab/linux even if
+	// the BSP also ships one
+	if (pv_config_get_bootloader_type() == BL_EFI_AB)
+		s->bsp.uki = pv_json_get_value_toplevel(buf, "uki", tokv, tokc);
+	if (!s->bsp.uki) {
+		s->bsp.img.ut.fit =
+			pv_json_get_value_toplevel(buf, "fit", tokv, tokc);
+		if (!s->bsp.img.ut.fit) {
+			s->bsp.img.rpiab.bootimg = pv_json_get_value_toplevel(
+				buf, "rpiab", tokv, tokc);
 
-		if (!s->bsp.img.rpiab.bootimg) {
-			s->bsp.img.std.kernel = pv_json_get_value_toplevel(
-				buf, "linux", tokv, tokc);
-			s->bsp.img.std.fdt = pv_json_get_value_toplevel(
-				buf, "fdt", tokv, tokc);
-			s->bsp.img.std.initrd = pv_json_get_value_toplevel(
-				buf, "initrd", tokv, tokc);
+			if (!s->bsp.img.rpiab.bootimg) {
+				s->bsp.img.std.kernel =
+					pv_json_get_value_toplevel(buf, "linux",
+								   tokv, tokc);
+				s->bsp.img.std.fdt = pv_json_get_value_toplevel(
+					buf, "fdt", tokv, tokc);
+				s->bsp.img.std.initrd =
+					pv_json_get_value_toplevel(
+						buf, "initrd", tokv, tokc);
+			}
 		}
 	}
 	s->bsp.firmware =
@@ -577,7 +586,7 @@ static int parse_bsp(struct pv_state *s, char *value, int n)
 	}
 
 	if ((!s->bsp.img.std.kernel || !s->bsp.img.std.initrd) &&
-	    !s->bsp.img.ut.fit && !s->bsp.img.rpiab.bootimg) {
+	    !s->bsp.img.ut.fit && !s->bsp.img.rpiab.bootimg && !s->bsp.uki) {
 		pv_log(ERROR,
 		       "kernel or initrd not configured in bsp/run.json");
 		ret = 0;
@@ -587,6 +596,12 @@ static int parse_bsp(struct pv_state *s, char *value, int n)
 	if ((pv_config_get_bootloader_type() == BL_RPIAB) &&
 	    !s->bsp.img.rpiab.bootimg) {
 		pv_log(ERROR, "bootimg not configured but required by config");
+		ret = 0;
+		goto out;
+	}
+
+	if ((pv_config_get_bootloader_type() == BL_EFI_AB) && !s->bsp.uki) {
+		pv_log(ERROR, "uki not configured but required by config");
 		ret = 0;
 		goto out;
 	}

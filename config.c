@@ -95,7 +95,9 @@ typedef enum {
 
 // default list
 #define BOOTLOADER_A_PART_DEF "fitA"
+#define BOOTLOADER_A_MOUNT_POINT_DEF "/run/pantavisor/esp_a"
 #define BOOTLOADER_B_PART_DEF "fitB"
+#define BOOTLOADER_B_MOUNT_POINT_DEF "/run/pantavisor/esp_b"
 #define CACHE_DEVMETADIR_DEF "/storage/cache/devmeta"
 #define CACHE_USRMETADIR_DEF "/storage/cache/meta"
 #define CREDS_HOST_DEF "api.pantahub.com"
@@ -186,9 +188,13 @@ static struct pv_config_entry entries[] = {
 	{ STR, "PV_BOOTLOADER_TRYING_ENV", PV, 0, false, .value.s = NULL },
 	{ BOOTLOADER, "PV_BOOTLOADER_TYPE", PV, 0, false,
 	  .value.i = BL_UBOOT_PLAIN },
-	{ STR, "PV_BOOTLOADER_UBOOTAB_A_NAME", PV, 0, false,
+	{ STR, "PV_BOOTLOADER_A_MOUNT_POINT", PV, 0, false,
+	  .value.s = BOOTLOADER_A_MOUNT_POINT_DEF },
+	{ STR, "PV_BOOTLOADER_A_PART_NAME", PV, 0, false,
 	  .value.s = BOOTLOADER_A_PART_DEF },
-	{ STR, "PV_BOOTLOADER_UBOOTAB_B_NAME", PV, 0, false,
+	{ STR, "PV_BOOTLOADER_B_MOUNT_POINT", PV, 0, false,
+	  .value.s = BOOTLOADER_B_MOUNT_POINT_DEF },
+	{ STR, "PV_BOOTLOADER_B_PART_NAME", PV, 0, false,
 	  .value.s = BOOTLOADER_B_PART_DEF },
 	{ STR, "PV_BOOTLOADER_UBOOTAB_ENV_NAME", PV, 0, false,
 	  .value.s = NULL },
@@ -432,6 +438,8 @@ static struct pv_config_alias aliases[] = {
 	{ "pantahub.log.push", "PV_LOG_PUSH" },
 	{ "updater.keep_factory", "PV_STORAGE_GC_KEEP_FACTORY" },
 	{ "PV_SECUREBOOT_OEM_TRUSTORE", "PV_SECUREBOOT_OEM_TRUSTSTORE" },
+	{ "PV_BOOTLOADER_UBOOTAB_A_NAME", "PV_BOOTLOADER_A_PART_NAME" },
+	{ "PV_BOOTLOADER_UBOOTAB_B_NAME", "PV_BOOTLOADER_B_PART_NAME" },
 };
 
 bool pv_config_get_bool(config_index_t ci)
@@ -508,6 +516,8 @@ static char *_get_bootloader_type_str(bootloader_t type)
 		return "rpiab";
 	case BL_UBOOT_AB:
 		return "uboot-ab";
+	case BL_EFI_AB:
+		return "uefi-ab";
 	default:
 		return "unknown";
 	}
@@ -536,6 +546,9 @@ static void _set_config_by_entry_bootloader_type(struct pv_config_entry *entry,
 	else if (pv_str_matches(value, strlen(value), "uboot-ab",
 				strlen("uboot-ab")))
 		entry->value.i = BL_UBOOT_AB;
+	else if (pv_str_matches(value, strlen(value), "uefi-ab",
+				strlen("uefi-ab")))
+		entry->value.i = BL_EFI_AB;
 	else
 		pv_log(WARN, "unknown bootloader type '%s'", value);
 }

@@ -241,6 +241,7 @@ add_executable(pantavisor
 			disk/disk_zram_utils.h
 			drivers.c
 			drivers.h
+			efiab.c
 			event/event.c
 			event/event.h
 			event/event_http_server.c
@@ -363,6 +364,8 @@ add_executable(pantavisor
 			utils/base64.c
 			utils/buildinfo.c
 			utils/buildinfo.h
+			utils/efi.c
+			utils/efi.h
 			utils/fitimg.c
 			utils/fs.c
 			utils/json.c
