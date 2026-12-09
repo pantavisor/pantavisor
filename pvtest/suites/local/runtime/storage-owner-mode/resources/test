@@ -16,17 +16,29 @@ cd "$checkout" || exit 1
 
 orig_run_json="$(mktemp)"
 orig_lxc_conf="$(mktemp)"
-cp pv-example-app/run.json "$orig_run_json"
-cp pv-example-app/lxc.container.conf "$orig_lxc_conf"
+cp pv-example-app/run.json "$orig_run_json" &&
+	cp pv-example-app/lxc.container.conf "$orig_lxc_conf" ||
+	{ echo "ERROR: cannot save pv-example-app config" >&2; exit 1; }
+
+# permanent volumes outlive the revision that declares them
+volume_dir="$(pv_storage_dir)/disks/perm/pv-example-app/test-data"
 
 modified=0
 
+remove_volume() {
+	pv_exec rm -rf "$volume_dir" ||
+		echo "ERROR: cannot remove $volume_dir" >&2
+}
+
 post_and_wait() {
 	rev="$1"
-	pvr commit -m "$rev" > /dev/null 2>&1
-	pvr post --rev "locals/$rev" > /dev/null 2>&1
-	if ! wait_for_value "pvcontrol devmeta ls | jq -r '.[\"pantavisor.revision\"]'" "locals/$rev" 300 > /dev/null 2>&1 ||
-		! wait_for_value "pvcontrol steps show-progress locals/$rev | jq -r '.status' | sed 's/^UPDATED\$/DONE/'" "DONE" 300 > /dev/null 2>&1; then
+	pvr commit -m "$rev" > /dev/null ||
+		{ echo "ERROR: pvr commit $rev failed" >&2; return 1; }
+	pvr post --rev "locals/$rev" > /dev/null ||
+		{ echo "ERROR: pvr post locals/$rev failed" >&2; return 1; }
+	if ! wait_for_value "pvcontrol devmeta ls | jq -r '.[\"pantavisor.revision\"]'" "locals/$rev" 300 ||
+		! wait_for_value "pvcontrol devmeta ls | jq -r '.[\"pantavisor.status\"]'" "READY" 60 ||
+		! wait_for_value "pvcontrol steps show-progress locals/$rev | jq -r '.status' | sed 's/^UPDATED\$/DONE/'" "DONE" 300; then
 		echo "ERROR: timeout waiting for locals/$rev to finish" >&2
 		return 1
 	fi
@@ -34,17 +46,19 @@ post_and_wait() {
 }
 
 restore_original() {
-	cp "$orig_run_json" pv-example-app/run.json
-	cp "$orig_lxc_conf" pv-example-app/lxc.container.conf
-	pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null 2>&1
+	cp "$orig_run_json" pv-example-app/run.json &&
+		cp "$orig_lxc_conf" pv-example-app/lxc.container.conf &&
+		pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null ||
+		{ echo "ERROR: cannot restore pv-example-app config" >&2; return 1; }
 }
 
 cleanup() {
 	rc=$?
 	trap - EXIT
 	if [ "$modified" -eq 1 ]; then
-		restore_original
-		post_and_wait storage-owner-mode-restore >&2 || true
+		restore_original &&
+			post_and_wait storage-owner-mode-restore >&2
+		remove_volume
 	fi
 	rm -f "$orig_run_json" "$orig_lxc_conf"
 	exit "$rc"
@@ -68,19 +82,20 @@ configure_app() {
 			"gid": $gid,
 			"mode": $mode
 		}
-	' "$orig_run_json" > "$tmp"
-	mv "$tmp" pv-example-app/run.json
+	' "$orig_run_json" > "$tmp" && mv "$tmp" pv-example-app/run.json ||
+		{ echo "ERROR: cannot write run.json" >&2; exit 1; }
 
-	grep -v -E '^(lxc\.init\.(uid|gid|cmd)|lxc\.mount\.entry.*test-data)' "$orig_lxc_conf" > pv-example-app/lxc.container.conf
 	{
+		grep -v -E '^(lxc\.init\.(uid|gid|cmd)|lxc\.mount\.entry.*test-data)' "$orig_lxc_conf"
 		echo "lxc.mount.entry = /volumes/pv-example-app/test-data data none bind,rw,create=dir 0 0"
 		echo "lxc.init.uid = $uid"
 		echo "lxc.init.gid = $gid"
 		# LXC splits lxc.init.cmd itself and only honours double quotes
 		echo "lxc.init.cmd = /bin/sh -c \"id -u > /data/$probe && exec sleep 3600\""
-	} >> pv-example-app/lxc.container.conf
+	} > pv-example-app/lxc.container.conf
 
-	pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null 2>&1
+	pvr add pv-example-app/run.json pv-example-app/lxc.container.conf > /dev/null ||
+		{ echo "ERROR: pvr add failed" >&2; exit 1; }
 }
 
 assert() {
@@ -94,45 +109,49 @@ assert() {
 	fi
 }
 
-check_dir_stat() {
-	expected="$1"
-	actual="$(pventer -c pv-example-app stat -c %u:%g:%a /data 2>/dev/null | tr -d '\r')"
-	[ "$actual" = "$expected" ]
+container_out() {
+	pventer -c pv-example-app "$@" 2>/dev/null | tr -d '\r'
 }
 
-check_probe_content() {
-	file="$1"
-	expected="$2"
-	actual="$(pventer -c pv-example-app cat "/data/$file" 2>/dev/null | tr -d '\r')"
-	[ "$actual" = "$expected" ]
+check_dir_stat() {
+	[ "$(container_out stat -c %u:%g:%a /data)" = "$1" ]
 }
 
 check_file_owner() {
-	file="$1"
-	expected="$2"
-	actual="$(pventer -c pv-example-app stat -c %u:%g "/data/$file" 2>/dev/null | tr -d '\r')"
-	[ "$actual" = "$expected" ]
+	[ "$(container_out stat -c %u:%g "/data/$1")" = "$2" ]
 }
+
+check_probe_content() {
+	[ "$(container_out cat "/data/$1")" = "$2" ]
+}
+
+# the probe is written once the container is up: $1 filename, $2 uid in it
+wait_for_probe() {
+	wait_for_value "container_out cat /data/$1" "$2" 30 ||
+		{ echo "ERROR: probe file $1 not written" >&2; exit 1; }
+}
+
+# a killed earlier run can leave probe files behind
+remove_volume
 
 echo "== step 1: non-root uid 10001 writes to permanent volume (mode 0750) =="
 configure_app 10001 10001 0750 written-by-10001
 modified=1
 post_and_wait storage-owner-mode-u10001 || exit 1
-wait_for_value "pventer -c pv-example-app test -f /data/written-by-10001 && echo ok" ok 30 > /dev/null 2>&1 \
-	|| { echo "ERROR: probe file written-by-10001 not created" >&2; exit 1; }
+wait_for_probe written-by-10001 10001
 assert "/data owned by 10001:10001 mode 750" check_dir_stat "10001:10001:750"
 assert "non-root uid 10001 wrote probe file" check_probe_content written-by-10001 10001
 
 echo "== step 2: update permanent volume to uid 10002 (mode 0700) =="
 configure_app 10002 10002 0700 written-by-10002
 post_and_wait storage-owner-mode-u10002 || exit 1
-wait_for_value "pventer -c pv-example-app test -f /data/written-by-10002 && echo ok" ok 30 > /dev/null 2>&1 \
-	|| { echo "ERROR: probe file written-by-10002 not created" >&2; exit 1; }
+wait_for_probe written-by-10002 10002
 assert "/data updated to 10002:10002 mode 700" check_dir_stat "10002:10002:700"
 assert "non-root uid 10002 wrote probe file" check_probe_content written-by-10002 10002
 assert "existing file kept original owner 10001:10001 (no recursion)" check_file_owner written-by-10001 "10001:10001"
 
 echo "== restore: drop overrides =="
-restore_original
+restore_original || exit 1
 post_and_wait storage-owner-mode-restore || exit 1
 modified=0
+remove_volume
