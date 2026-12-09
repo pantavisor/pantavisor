@@ -1,6 +1,6 @@
 {
 	"#spec": "pv-test@1",
-	"description": "Permanent volume with uid/gid/mode in run.json: non-root container writes to it, and an update changing uid/gid/mode updates the existing volume without recursing into existing files",
+	"description": "storage uid/gid/mode: a non-root container writes to its permanent volume, and an update re-applies them to the volume without recursing",
 	"setup": {
 		"config": {
 			"env": "PV_CONTROL_REMOTE=0 PV_SECUREBOOT_MODE=disabled"
@@ -11,7 +11,7 @@
 			]
 		},
 		"self-claim": "false",
-		"commit-initial": "true"
+		"commit-initial": "false"
 	},
 	"test-script": "resources/test",
 	"skip": "false",
