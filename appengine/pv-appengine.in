@@ -144,8 +144,18 @@ init_storage() {
 	fi
 }
 
+# LXC writes per-veth net.ipv6 sysctls; Docker mounts /proc/sys read-only.
+# Make only /proc/sys/net writable: it is per network namespace.
+remount_proc_sys_net() {
+	awk '$2 == "/proc/sys/net" && $4 ~ /^rw/ { f = 1 } END { exit !f }' /proc/mounts && return 0
+	mount --bind /proc/sys/net /proc/sys/net && mount -o remount,bind,rw /proc/sys/net \
+		|| pvtest_log WARN "cannot make /proc/sys/net writable; network pool containers may fail to start"
+}
+
 exec_run() {
 	init_storage
+
+	remount_proc_sys_net
 
 	cleanup_cgroup
 
