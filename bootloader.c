@@ -27,9 +27,11 @@
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
+#include <sys/reboot.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <mtd/mtd-user.h>
+#include <linux/watchdog.h>
 
 #include "bootloader.h"
 #include "config.h"
@@ -419,8 +421,37 @@ static int pv_bl_early_init(struct pv_init *this)
 	return 0;
 }
 
+// Reboot and never return. Used by bootloaders that must restart from
+// validate_state during early init (rpiab EEPROM update, efiab ESP switch).
+//
+// Before calling reboot(), the hardware watchdog is armed with a fixed
+// timeout and its fd is left open, so the board still resets if reboot()
+// fails or hangs. /dev/watchdog is opened directly instead of through
+// pv_wdt_start() because that honours PV_WDT_MODE/PV_WDT_TIMEOUT, and this
+// safety net must not be disabled by configuration. If there is no watchdog
+// device, the function still never returns: it loops forever.
+void pv_bootloader_reboot_or_hang(void)
+{
+	int wdt_fd = open("/dev/watchdog", O_RDWR | O_CLOEXEC);
+	if (wdt_fd >= 0) {
+		int timeout = 15;
+		ioctl(wdt_fd, WDIOC_SETTIMEOUT, &timeout);
+		pv_log(INFO, "Watchdog armed (%ds) as reboot safety net",
+		       timeout);
+		/* Do NOT close — keeps watchdog ticking */
+	} else {
+		pv_log(WARN, "Cannot arm watchdog for reboot safety: %s",
+		       strerror(errno));
+	}
+
+	reboot(RB_AUTOBOOT);
+
+	/* Should not reach here — watchdog will reset if reboot() hangs */
+	while (1)
+		sleep(1);
+}
+
 struct pv_init pv_init_bl = {
 	.init_fn = pv_bl_early_init,
 	.flags = 0,
 };
-

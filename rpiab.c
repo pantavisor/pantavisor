@@ -29,14 +29,12 @@
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
-#include <sys/reboot.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <mtd/mtd-user.h>
 #include <linux/limits.h>
-#include <linux/watchdog.h>
 
 #include <byteswap.h>
 
@@ -362,33 +360,11 @@ static void rpiab_stage_eeprom_update(void)
 
 	sync();
 
-	/* Arm hardware watchdog as safety net in case reboot() hangs.
-	 * We open /dev/watchdog directly rather than using pv_wdt_start()
-	 * because the pantavisor config system isn't initialized yet. */
-	{
-		int wdt_fd = open("/dev/watchdog", O_RDWR | O_CLOEXEC);
-		if (wdt_fd >= 0) {
-			int timeout = 15;
-			ioctl(wdt_fd, WDIOC_SETTIMEOUT, &timeout);
-			pv_log(INFO,
-			       "Watchdog armed (%ds) as reboot safety net",
-			       timeout);
-			/* Do NOT close — keeps watchdog ticking */
-		} else {
-			pv_log(WARN,
-			       "Cannot arm watchdog for reboot safety: %s",
-			       strerror(errno));
-		}
-	}
-
 	fprintf(stderr,
 		"rpiab: EEPROM update staged, rebooting for flash...\n");
 	sleep(2);
-	reboot(RB_AUTOBOOT);
 
-	/* Should not reach here — watchdog will reset if reboot() hangs */
-	while (1)
-		sleep(1);
+	pv_bootloader_reboot_or_hang();
 }
 
 static struct rpiab_paths paths = {

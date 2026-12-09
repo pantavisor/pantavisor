@@ -73,5 +73,6 @@ int pv_bootloader_fail_update(void);
 int pv_bootloader_rearm_try(const char *rev);
 
 void pv_bootloader_remove(void);
+void pv_bootloader_reboot_or_hang(void);
 
 #endif

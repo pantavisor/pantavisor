@@ -498,7 +498,8 @@ static int pv_efiab_switch_committed_esp(struct pv_efi_esp *new_committed,
 			new_committed->rev);
 		sleep(2);
 		sync();
-		reboot(RB_AUTOBOOT);
+
+		pv_bootloader_reboot_or_hang();
 	}
 
 	return 0;
