@@ -28,6 +28,7 @@
 #include <linux/limits.h>
 
 #include "utils/list.h"
+#include "cdi.h"
 #include "utils/json.h"
 #include "utils/timer.h"
 
@@ -147,6 +148,7 @@ struct pv_auto_recovery {
 struct pv_platform_driver {
 	plat_driver_t type;
 	char *match;
+	char *cdi_spec; // where its CDI spec was found, if any
 	struct dl_list list;
 };
 
@@ -203,6 +205,7 @@ struct pv_platform {
 	struct dl_list services; // pv_platform_service
 	struct dl_list service_exports; // pv_platform_service_export
 	struct pv_platform_network *network; // dynamic IPAM network config
+	struct pv_cdi_edits *cdi; // what the CDI specs of its drivers add
 	struct dl_list list; // pv_platform
 	struct dl_list logger_list; // pv_log_info
 	/*

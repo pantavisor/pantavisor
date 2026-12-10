@@ -79,6 +79,23 @@ Defines the core system boot assets.
 | `rpiab` | path string | Path to a Raspberry Pi boot image. |
 | `addons` | array of paths | List of CPIO addons to merge into the initrd rootfs. |
 | `initrd_config` | path string | Custom configuration for the initrd process. |
+| `volumes` | array of paths | Extra [BSP volumes](#bsp-volumes), such as driver userspace with its [CDI spec](#cdi-driver-specs). |
+
+### BSP volumes
+
+Each entry of `volumes` is a squashfs image in `bsp/`, mounted like `modules` and `firmware`:
+
+| Rule | Value |
+|:---|:---|
+| Mount point | `/volumes/bsp/<name>`, read-only, before any container starts. |
+| Name | File name in `bsp/`, no `/`. May carry a `<handler>:` prefix (e.g. `dm:`), which the mount point drops. |
+| Failure | A volume that cannot be mounted fails the revision. |
+| Duplicates | An entry equal to `modules`, `firmware` or an earlier entry is ignored with a warning. |
+| Order | The [CDI spec search](#cdi-driver-specs) visits them in array order. |
+
+```json
+"volumes": ["drivers-nvidia.squashfs", "drivers-rknpu.squashfs"]
+```
 
 ---
 
@@ -97,6 +114,47 @@ Maps abstract driver names to kernel modules based on hardware.
 ```json
 "wifi": [ "cfg80211", "brcmfmac ${user-meta:wifi.opts}" ]
 ```
+
+### CDI driver specs
+
+A driver name can also resolve to a [CDI](https://github.com/cncf-tags/container-device-interface/blob/main/SPEC.md) spec named `<driver>.json`. A name can have both a module list here and a spec; it needs at least one. Pantavisor looks for the spec in these places; a driver whose spec is in more than one of them cannot be provided:
+
+| Order | Location |
+|:---:|:---|
+| 1 | `<PV_SYSTEM_LIBDIR>/pv/cdi/<driver>.json` in the initramfs (`/usr/lib/pantavisor/pv/cdi/` in meta-pantavisor builds). |
+| 2 | Top level of the `firmware` volume. |
+| 3 | Top level of the `modules` volume. |
+| 4 | Top level of each [`volumes`](#bsp-volumes) entry, in array order. |
+
+A file is a spec only if it is a JSON object with string `cdiVersion` and `kind` members; anything else is skipped. The CDI `kind` is not used for lookup. Pantavisor applies the spec's top-level `containerEdits` and those of the device named `all`; other devices are ignored.
+
+| Spec field | Applied as | Path prefixed with the medium's mount point |
+|:---|:---|:---:|
+| `mounts[].hostPath` | Read-only bind mount source; must exist. | Yes |
+| `mounts[].containerPath` | Bind mount target, created as a file or directory. | No |
+| `mounts[].options` | Ignored: mounts are always `bind,ro,nosuid`. | n/a |
+| `deviceNodes[].path` | Node path in the container, under `/dev/`. | No |
+| `deviceNodes[].hostPath` | Host node to bind, under `/dev/`; defaults to `path`. A missing node is skipped for an optional driver and refuses the start for a required one. | No |
+| `deviceNodes[].permissions` | cgroup access, a subset of `rwm`; defaults to `rwm`. | n/a |
+| `env[]` | `KEY=VALUE` added to the container environment. | No |
+| `hooks[].path` | Hook binary, run on the host; must exist. | Yes |
+| `hooks[].args`, `hooks[].env` | Passed as written; `args[0]` is the program name. | No |
+| `hooks[].timeout` | Seconds before the hook is killed; a positive integer, none if absent. Any other value makes the spec invalid. | n/a |
+
+The medium's mount point is `/volumes/bsp/<volume>` for a spec in a BSP volume and empty for one in the initramfs, so spec paths are written from the root of the medium. Two drivers of a container may mount the same file or bind the same node at the same container path; the container gets it once. If a later driver puts a different file or node at a path an earlier one already uses, its spec cannot be applied. Paths must be absolute, without whitespace, backslashes or `..` components. Major and minor numbers come from the host node, not the spec. A driver's modules from [`bsp/drivers.json`](#3-drivers-bspdriversjson) are loaded before its spec is applied, so its device nodes exist by then.
+
+Hooks run through `pv-oci-hook`, which feeds each hook the OCI state on stdin, with a `root` member holding the container's rootfs mount point:
+
+| OCI stage (`hookName`) | LXC hook | `status` in the state |
+|:---|:---|:---|
+| `createRuntime` | `lxc.hook.start-host` | `creating` |
+| `createContainer` | `lxc.hook.mount` | `creating` |
+| `poststop` | `lxc.hook.post-stop` | `stopped` |
+| `prestart`, `startContainer`, `poststart` | none: the spec cannot be applied | n/a |
+
+`createContainer` hooks run before Pantavisor's own mount hooks (`hooks_lxc-mount.d`), so they see the container's rootfs before it is remounted.
+
+Hook binaries run in Pantavisor's environment, not the container's, so they must not need a C library the initramfs lacks.
 
 ---
 
@@ -203,7 +261,7 @@ Configures an individual container runtime.
 | `restart_policy` | enum | No | `system` (reboot on crash) or `container` (restart LXC). |
 | `roles` | array | No | Capability roles: `mgmt` (control API access) or `nobody`. |
 | `storage` | object | Yes | [Persistence settings](#storage-object) for rootfs paths. |
-| `drivers` | object | No | Requirements: `required`, `optional`, or `manual`. |
+| `drivers` | object | No | [Driver names](#drivers-object) by type: `required`, `optional`, `manual`. |
 | `services` | object | No | [Service mesh requirements](#service-requirements). |
 | `logs` | array | No | [Logger configurations](../overview/containers.md#loggers). |
 | `dev-log` | boolean | No | Whether to create this container's [`/dev/log` socket](logserver-sockets.md#devlog) and bind-mount it. Overrides the global [`PV_LOG_AUTO_DEVLOG`](pantavisor-configuration.md#summary) setting for this container. |
@@ -223,6 +281,18 @@ Configures automatic restart behavior when a container crashes. See [Auto-Recove
 | `reset_window` | integer | 0 | Seconds of continuous uptime after which the retry counter resets to 0. |
 | `stable_timeout` | integer | 0 | Seconds the container must survive after reaching its status goal to be considered stable. Used to gate [TESTING](../overview/updates.md#testing) commit. |
 | `backoff_policy` | string | `reboot` | Action after `max_retries` exhausted in steady state: `reboot`, `never`, or a duration string (`10min`, `1h`, `30s`). |
+
+### Drivers Object
+
+Each key holds an array of driver names from [`bsp/drivers.json`](#3-drivers-bspdriversjson) or with a [CDI spec](#cdi-driver-specs).
+
+| Key | Loaded | CDI spec applied | If the name cannot be provided |
+|:---|:---|:---:|:---|
+| `required` | Before the container starts. | Yes | The container does not start. |
+| `optional` | Before the container starts. | Yes | Logged; the container starts without it. |
+| `manual` | On request, through [`/drivers`](pantavisor-commands.md#drivers). | No | The request fails. |
+
+A name cannot be provided when it has neither modules nor a spec, its modules fail to load, or its spec cannot be applied (invalid field, missing mount source or hook, unsupported hook stage, a spec found in two places, a container path another driver already fills differently, or, for a required driver, a missing device node). An optional driver that cannot be provided gets nothing from its spec. A failing hook of a required driver aborts the start; of an optional one, it is logged.
 
 ### Storage Object
 Defines persistence, placement, and optional top-directory ownership and permissions for a volume. Keys are volume names (mounted under `/volumes/<container>/<name>`).

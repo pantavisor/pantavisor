@@ -13,6 +13,7 @@ rev=''
 response=''
 signal=''
 daemon_name=''
+driver_name=''
 
 CURL_CMD=${CURL_CMD:-pvcurl}
 
@@ -46,7 +47,7 @@ OUTPUT=""
 MESSAGE=""
 
 usage() {
-	echo "Usage: pvcontrol [options] <ls|containers|groups|signal|cmd|usrmeta|devmeta|buildinfo|objects|steps|conf|graph|daemons|storage|wakelocks|devmode> [arguments]"
+	echo "Usage: pvcontrol [options] <ls|containers|groups|signal|cmd|usrmeta|devmeta|buildinfo|objects|steps|conf|graph|daemons|drivers|storage|wakelocks|devmode> [arguments]"
 	echo "Control Pantavisor from your container"
 	echo "options:"
 	echo "       -h           show help"
@@ -186,6 +187,14 @@ usage_daemons() {
 	echo "       pvcontrol daemons start <name>   - start a daemon"
 	echo "       pvcontrol daemons stop <name>    - stop a daemon"
 	echo "       pvcontrol daemons restart <name> - restart a daemon"
+}
+
+usage_drivers() {
+	echo "Usage: pvcontrol drivers <ls|load|unload> [name]"
+	echo "Driver operations for the calling container"
+	echo "       pvcontrol drivers ls            - list the container's drivers, their module state and CDI spec"
+	echo "       pvcontrol drivers load [name]   - load one manual driver, or all of them"
+	echo "       pvcontrol drivers unload [name] - unload one manual driver, or all of them"
 }
 
 usage_config() {
@@ -731,6 +740,27 @@ parse_daemons_args() {
 	esac
 }
 
+parse_drivers_args() {
+	case "$1" in
+	ls|list)
+		cmd='driversls'
+		;;
+	load|unload)
+		case "$2" in
+		*/*) usage_drivers; exit 1 ;;
+		esac
+		cmd="drivers$1"
+		driver_name="$2"
+		;;
+	--help)
+		usage_drivers; exit 0
+		;;
+	*)
+		usage_drivers; exit 1
+		;;
+	esac
+}
+
 parse_config_args() {
 	case "$1" in
 	ls|list)
@@ -853,6 +883,9 @@ parse_args() {
 		;;
 	daemons)
 		parse_daemons_args "$2" "$3"
+		;;
+	drivers)
+		parse_drivers_args "$2" "$3"
 		;;
 	devmode)
 		if [ "$2" = "files" ]; then
@@ -1200,6 +1233,13 @@ exec_cmd() {
 			if [ "$http_code" = "200" ]; then
 				response=`$CURL -X PUT --header "Content-Type: application/json" --data "{\"action\":\"start\"}" --unix-socket "$SOCKET" "http://localhost/daemons/$daemon_name"`
 			fi
+			;;
+		driversls)
+			response=`$CURL -X GET --unix-socket "$SOCKET" "http://localhost/drivers"`
+			;;
+		driversload|driversunload)
+			action=${cmd#drivers}
+			response=`$CURL -X PUT --unix-socket "$SOCKET" "http://localhost/drivers${driver_name:+/$driver_name}/$action"`
 			;;
 		listconfig)
 			response=`$CURL -X GET --unix-socket "$SOCKET" "http://localhost/config"`

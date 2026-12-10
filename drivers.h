@@ -51,6 +51,8 @@ struct pv_driver *pv_drivers_add(struct pv_state *s, char *alias, int len,
 				 char **modules);
 void pv_drivers_empty(struct pv_state *s);
 
+bool pv_drivers_has(struct pv_state *s, const char *match);
+
 static inline void pv_driver_free(struct pv_driver *driver)
 {
 	char **modules = driver->modules;

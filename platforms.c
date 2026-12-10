@@ -47,6 +47,7 @@
 #include "paths.h"
 #include "wdt.h"
 #include "drivers.h"
+#include "cdi.h"
 #include "pvlogger.h"
 #include "init.h"
 #include "state.h"
@@ -396,8 +397,10 @@ void pv_platform_free(struct pv_platform *p)
 			      list)
 	{
 		free(d->match);
+		free(d->cdi_spec);
 		free(d);
 	}
+	pv_cdi_edits_free(p->cdi);
 
 	dl_list_empty(&p->drivers);
 
@@ -1047,6 +1050,35 @@ void pv_platform_unload_drivers(struct pv_platform *p, char *namematch,
 	}
 }
 
+// Modules load before the spec: it stats device nodes the modules create.
+// A required driver that fails either way refuses the start; optional only logs.
+static int pv_platform_load_driver(struct pv_platform *p,
+				   struct pv_platform_driver *d)
+{
+	bool known = pv_drivers_has(p->state, d->match);
+	int cdi;
+
+	// manual drivers are loaded on request while the container runs, too
+	// late for anything a spec adds
+	if (d->type == DRIVER_MANUAL)
+		return pv_drivers_load(d->match) < 0 ? -1 : 0;
+
+	if (known && pv_drivers_load(d->match) < 0) {
+		pv_log(d->type == DRIVER_OPTIONAL ? WARN : ERROR,
+		       "unable to load the modules of driver '%s'", d->match);
+		return -1;
+	}
+
+	cdi = pv_cdi_add_driver(p, d);
+	if (!known && cdi > 0) {
+		pv_log(d->type == DRIVER_OPTIONAL ? WARN : ERROR,
+		       "driver '%s' is neither in bsp/drivers.json nor a CDI spec",
+		       d->match);
+		return -1;
+	}
+	return cdi < 0 ? -1 : 0;
+}
+
 int pv_platform_load_drivers(struct pv_platform *p, char *namematch,
 			     plat_driver_t typematch)
 {
@@ -1054,6 +1086,18 @@ int pv_platform_load_drivers(struct pv_platform *p, char *namematch,
 
 	if (!p)
 		return 0;
+
+	// a (re)start resolves the specs again: the BSP may have changed
+	if (!namematch && (typematch & (DRIVER_REQUIRED | DRIVER_OPTIONAL))) {
+		pv_cdi_edits_free(p->cdi);
+		p->cdi = NULL;
+		dl_list_for_each(d, &p->drivers, struct pv_platform_driver,
+				 list)
+		{
+			free(d->cdi_spec);
+			d->cdi_spec = NULL;
+		}
+	}
 
 	if (dl_list_empty(&p->drivers)) {
 		pv_log(DEBUG, "no drivers for platform '%s'", p->name);
@@ -1070,29 +1114,20 @@ int pv_platform_load_drivers(struct pv_platform *p, char *namematch,
 		if (namematch && strcmp(namematch, d->match))
 			continue;
 
-		switch (d->type) {
-		case DRIVER_REQUIRED:
-			if (pv_drivers_load(d->match) < 0) {
-				pv_log(ERROR,
-				       "unable to load required driver '%s'",
-				       d->match);
-				return -1;
-			}
-			break;
-		case DRIVER_OPTIONAL:
-			pv_drivers_load(d->match);
-			break;
-		case DRIVER_MANUAL:
-			if (pv_drivers_load(d->match) < 0) {
-				pv_log(ERROR,
-				       "unable to load manual driver '%s'",
-				       d->match);
-				return -1;
-			}
-			break;
+		if (pv_platform_load_driver(p, d) &&
+		    d->type != DRIVER_OPTIONAL) {
+			pv_log(ERROR, "unable to load %s driver '%s'",
+			       pv_drivers_type_str(d->type), d->match);
+			return -1;
 		}
 		pv_log(DEBUG, "plat=%s type=%d, loaded=%s, match='%s'", p->name,
 		       d->type, pv_drivers_state_str(d->match), d->match);
+	}
+
+	if (pv_cdi_write_hooks(p)) {
+		pv_log(ERROR, "cannot set up the CDI hooks of platform '%s'",
+		       p->name);
+		return -1;
 	}
 
 	return 0;

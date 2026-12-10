@@ -83,8 +83,7 @@ obtained over SSH, `pventer`, or a service's own startup script. `pvcontrol`
 finds the pv-ctrl socket automatically (see above), so no socket path is needed
 in the common case.
 
-A few examples drop down to raw `pvcurl` for endpoints `pvcontrol` does not
-wrap (drivers) or to read HTTP status codes directly. Those call the socket
+A few examples drop down to raw `pvcurl` to read HTTP status codes directly. Those call the socket
 explicitly, e.g. `pvcurl --unix-socket /pantavisor/pv-ctrl ...`.
 
 ---
@@ -568,20 +567,21 @@ Commands that reboot the device print a line to stderr first:
 
 ## Drivers
 
-`pvcontrol` does not wrap the `/drivers` endpoints; use raw `pvcurl`:
+The [managed drivers](../overview/containers.md#drivers) of the calling container. Only a container with the `mgmt` role can call these; others get HTTP 403.
 
 ```bash
-SOCK=/pantavisor/pv-ctrl   # or the socket pvcontrol auto-detects on your device
-
-# driver state for the caller's platform
-pvcurl --unix-socket "$SOCK" http://localhost/drivers
-# load / unload all drivers for the caller's platform
-pvcurl --unix-socket "$SOCK" -X PUT http://localhost/drivers/load
-pvcurl --unix-socket "$SOCK" -X PUT http://localhost/drivers/unload
+pvcontrol drivers ls                  # name, type, module status and CDI spec of each driver
+pvcontrol drivers load [name]         # load one manual driver, or all of them
+pvcontrol drivers unload [name]       # unload one manual driver, or all of them
 ```
 
-On a platform without managed drivers these are effectively no-ops returning
-200.
+Example output from a container that requires `rknpu`, whose userspace comes from a CDI spec in a BSP volume:
+
+```json
+[{"name":"rknpu","type":"REQUIRED","status":"UNKNOWN","cdi":"/volumes/bsp/drivers-rknpu.squashfs/rknpu.json"}]
+```
+
+`cdi` is the spec applied for the driver and is absent when none was. `status` is `UNKNOWN` when the name has no modules in `bsp/drivers.json`. See [`/drivers`](../reference/pantavisor-commands.md#drivers) for every field. A container with no drivers gets `[]`, and `load` and `unload` then do nothing and succeed. `load` and `unload` only act on `manual` drivers; required and optional ones are loaded before the container starts.
 
 ---
 
@@ -595,6 +595,8 @@ On a platform without managed drivers these are effectively no-ops returning
 | `groups ls` | GET | `/groups` |
 | `daemons ls` | GET | `/daemons` |
 | `daemons start\|stop\|restart <name>` | PUT | `/daemons/{name}` |
+| `drivers ls` | GET | `/drivers` |
+| `drivers load\|unload [name]` | PUT | `/drivers/load` / `/drivers/{name}/load` (same for `unload`) |
 | `graph ls` | GET | `/xconnect-graph` |
 | `wakelocks ls` | GET | `/wakelocks` |
 | `signal ready` | POST | `/signal` |

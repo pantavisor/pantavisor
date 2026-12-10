@@ -138,6 +138,9 @@ void pv_state_free(struct pv_state *s)
 		free(s->bsp.modules);
 
 	pv_drivers_empty(s);
+	for (char **v = s->bsp.volumes; v && *v; v++)
+		free(*v);
+	free(s->bsp.volumes);
 	pv_platforms_empty(s);
 	pv_volumes_empty(s);
 	pv_disk_empty(&s->disks);

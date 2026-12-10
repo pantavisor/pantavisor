@@ -51,6 +51,13 @@ Pantavisor offers a [declarative way](../reference/pantavisor-state-format-v2.md
 
 The modules that are part of a driver will only be loaded if referenced from a [container](containers.md#drivers). Therefore, the loading order of the drivers will depend on their [start up order](containers.md#groups).
 
+A driver can also come with userspace that must match its modules, such as `libcuda` for the NVIDIA GPU driver or `librknnrt` for the Rockchip NPU. The BSP ships it in an extra [BSP volume](../reference/pantavisor-state-format-v2.md#bsp-volumes) together with a [CDI spec](../reference/pantavisor-state-format-v2.md#cdi-driver-specs) named after the driver, which says what a container listing the driver gets. Small drivers can put the spec and files in the initramfs instead. To see what a device has, run this from a shell on the device, not from inside a container. The debug shell and the debug SSH server give one; see `PV_DEBUG_SHELL` and `PV_DEBUG_SSH` in the [configuration reference](../reference/pantavisor-configuration.md).
+
+```bash
+ls /volumes/bsp/
+ls /volumes/bsp/*/*.json /usr/lib/pantavisor/pv/cdi/
+```
+
 ## Bootloader
 
 To natively run Pantavisor on a device, it is necessary to have some on-disk artifacts that fall out of the umbrella of Pantavisor [revisions](revisions.md). This is the case of the bootloader, which will load the Linux kernel and directly execute the initrd (Pantavisor) after that. Pantavisor and the bootloader communicate through [storage](storage.md): Pantavisor is solely responsible for writing the target revision into the bootloader environment; the bootloader only reads from it at boot time to locate the kernel and initrd to load.

@@ -1,0 +1,140 @@
+#!/bin/sh
+#
+# Specs go in the initramfs spec directory, the one medium an appengine has, so
+# a spec found on two media is not covered here. Each update changes only the
+# container's "drivers"; a refused one goes back to the revision before it.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+container=pv-example-app
+data=/var/lib/pvtest-cdi
+
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout"
+
+conf() {
+	pvcontrol conf ls | jq -r --arg k "$1" '.[] | select(.key == $k) | .value'
+}
+specdir="$(conf PV_SYSTEM_LIBDIR)/pv/cdi"
+
+# $1: path on the target, $2: mode; content on stdin
+put() {
+	if [ -n "$PVTEST_EXEC" ]; then
+		$PVTEST_EXEC "mkdir -p '${1%/*}' && cat > '$1' && chmod $2 '$1'"
+	else
+		mkdir -p "${1%/*}" && cat > "$1" && chmod "$2" "$1"
+	fi
+}
+
+# $1: driver name, $2: source file under $data, $3: env name suffix, $4: extra
+# containerEdits members, each followed by a comma
+spec() {
+	put "$specdir/$1.json" 644 <<SPEC
+{
+	"cdiVersion": "0.5.0",
+	"kind": "pvtest.pantavisor.io/$1",
+	"devices": [
+		{ "name": "all", "containerEdits": {
+			"deviceNodes": [ { "path": "/dev/pvtest-null", "hostPath": "/dev/null" } ] } }
+	],
+	"containerEdits": {
+		$4
+		"mounts": [ { "hostPath": "$data/$2", "containerPath": "/opt/pvtest/lib.txt" } ],
+		"env": [ "PVTEST_CDI_$3=$1" ]
+	}
+}
+SPEC
+}
+
+cleanup() {
+	pv_exec rm -rf "$data" "$specdir/pvtest-a.json" "$specdir/pvtest-same.json" \
+		"$specdir/pvtest-b.json" > /dev/null 2>&1
+}
+trap cleanup EXIT
+
+# $1: rev name, $2: jq filter for run.json, $3: expected outcome (ok or ERROR)
+post_drivers() {
+	tmp=$(mktemp)
+	jq "$2" "$container/run.json" > "$tmp"
+	mv "$tmp" "$container/run.json"
+	pvr add "$container/run.json" > /dev/null 2>&1
+	pvr commit -m "$1" > /dev/null 2>&1
+	pvr post --rev "locals/$1" > /dev/null 2>&1
+	i=0
+	while [ $i -lt 180 ]; do
+		s=$(pvcontrol steps show-progress "locals/$1" 2>/dev/null | jq -r '.status')
+		case "$s" in
+		UPDATED|DONE) [ "$3" = ok ] && { echo "locals/$1: ok"; return 0; }; break ;;
+		ERROR|WONTGO) [ "$3" = ERROR ] && { echo "locals/$1: ERROR"; return 0; }; break ;;
+		esac
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: locals/$1 ended as '$s', expected $3" >&2
+	exit 1
+}
+
+container_status() {
+	pvcontrol containers ls | jq -r --arg n "$container" 'map(select(.name == $n))[0].status'
+}
+
+wait_started() {
+	wait_for_value container_status STARTED 60 > /dev/null 2>&1 \
+		|| { echo "ERROR: $container did not reach STARTED" >&2; exit 1; }
+	echo "$container: STARTED"
+}
+
+back_on() {
+	wait_for_target_ready "after refused update" "$1" > /dev/null \
+		|| { echo "ERROR: device did not come back on $1" >&2; exit 1; }
+	echo "back on the previous revision: $([ "$(pvcontrol devmeta ls | jq -r '.["pantavisor.revision"]')" = "$1" ] && echo yes || echo no)"
+}
+
+echo "== stage the driver files and specs =="
+echo "from pvtest-a" | put "$data/a.txt" 644
+echo "from pvtest-b" | put "$data/b.txt" 644
+# a createContainer hook: writes into the rootfs from the OCI state's "root"
+put "$data/hook.sh" 755 <<'HOOK'
+#!/bin/sh
+state=$(cat)
+root=$(echo "$state" | sed -n 's/.*"root":"\([^"]*\)".*/\1/p')
+status=$(echo "$state" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+echo "$status, env $PVTEST_HOOK_ENV" > "$root/pvtest-cdi-hook"
+HOOK
+spec pvtest-a a.txt A '"hooks": [ { "hookName": "createContainer", "path": "'"$data"'/hook.sh",
+		"args": ["hook.sh"], "env": ["PATH=/bin:/usr/bin:/sbin:/usr/sbin", "PVTEST_HOOK_ENV=passed"] } ],'
+spec pvtest-same a.txt SAME
+spec pvtest-b b.txt B
+echo "staged"
+
+echo "== required pvtest-a and pvtest-same: same file at the same path =="
+post_drivers required-a-same '.drivers = {"required": ["pvtest-a", "pvtest-same"]}' ok
+wait_started
+good_rev=$(pvcontrol devmeta ls | jq -r '.["pantavisor.revision"]')
+echo "lib.txt: $(pventer -c $container cat /opt/pvtest/lib.txt | tr -d '\r')"
+echo "/dev/pvtest-null: $(pventer -c $container stat -c %F /dev/pvtest-null | tr -d '\r')"
+pventer -c $container cat /proc/1/environ | tr '\0' '\n' | tr -d '\r' | grep '^PVTEST_CDI_' | sort
+echo "hook: $(pventer -c $container cat /pvtest-cdi-hook 2>/dev/null | tr -d '\r')"
+
+echo "== optional pvtest-b mounts a different file at the same path: skipped =="
+post_drivers optional-conflict '.drivers = {"required": ["pvtest-a"], "optional": ["pvtest-b"]}' ok
+wait_started
+good_rev=$(pvcontrol devmeta ls | jq -r '.["pantavisor.revision"]')
+echo "lib.txt: $(pventer -c $container cat /opt/pvtest/lib.txt | tr -d '\r')"
+pventer -c $container cat /proc/1/environ | tr '\0' '\n' | tr -d '\r' | grep '^PVTEST_CDI_' | sort
+
+echo "== required pvtest-b mounts a different file at the same path: refused =="
+post_drivers required-conflict '.drivers = {"required": ["pvtest-a", "pvtest-b"]}' ERROR
+back_on "$good_rev"
+
+echo "== required driver with neither alias nor spec: refused =="
+post_drivers required-unknown '.drivers = {"required": ["pvtest-none"]}' ERROR
+back_on "$good_rev"
+
+echo "== optional driver with neither alias nor spec: skipped =="
+post_drivers optional-unknown '.drivers = {"optional": ["pvtest-none"]}' ok
+wait_started
+
+echo "== restore: no drivers =="
+post_drivers restore 'del(.drivers)' ok
