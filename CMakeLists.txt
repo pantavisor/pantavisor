@@ -345,6 +345,8 @@ add_executable(pantavisor
 			rpiab.c
 			signature.c
 			signature.h
+			signature_ecdsa.c
+			signature_ecdsa.h
 			state.c
 			state.h
 			storage.c

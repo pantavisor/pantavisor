@@ -37,6 +37,7 @@
 
 #include "config.h"
 #include "signature.h"
+#include "signature_ecdsa.h"
 #include "paths.h"
 #include "utils/json.h"
 #include "utils/str.h"
@@ -856,8 +857,8 @@ static bool pv_signature_verify_sha(const char *payload,
 
 	pv_log(DEBUG, "signature length is %zd", olen);
 
-	res = mbedtls_pk_verify(pk, mdtype, hash, 0,
-				(unsigned char *)sig_decoded, olen);
+	res = pv_signature_pk_verify(pk, mdtype, hash,
+				     (unsigned char *)sig_decoded, olen);
 	if (res) {
 		pv_log(ERROR, "verification returned error code %d", res);
 		goto out;
