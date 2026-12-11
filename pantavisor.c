@@ -36,6 +36,10 @@
 #include <sys/resource.h>
 
 #include <linux/limits.h>
+#include <mbedtls/version.h>
+#if MBEDTLS_VERSION_MAJOR >= 3 && defined(MBEDTLS_PSA_CRYPTO_CLIENT)
+#include <psa/crypto.h>
+#endif
 
 #include "pantavisor.h"
 #include "loop.h"
@@ -1085,6 +1089,12 @@ int pv_start()
 
 	SNPRINTF_WTRUNC(pv_user_agent, sizeof(pv_user_agent), PV_USER_AGENT_FMT,
 			pv_build_arch, pv_build_version, pv_build_date);
+
+#if MBEDTLS_VERSION_MAJOR >= 3 && defined(MBEDTLS_PSA_CRYPTO_CLIENT)
+	// needed before any signature check or TLS when Mbed TLS uses PSA
+	if (psa_crypto_init() != PSA_SUCCESS)
+		pv_log(ERROR, "could not initialise PSA crypto");
+#endif
 
 	if (pv_event_base_init() < 0)
 		return 1;
