@@ -682,6 +682,21 @@ static int _load_trust_certs(const char *path, struct mbedtls_x509_crt *cacerts)
 	return ret;
 }
 
+/*
+ * Same as the Mbed TLS 2.28 default profile, so 3.6 accepts the same chains.
+ * It keeps SHA-224 and the secp192, secp224 and k1 curves on purpose: chains
+ * signed for 2.28 must still verify.
+ */
+static const mbedtls_x509_crt_profile pv_signature_x509_profile = {
+	MBEDTLS_X509_ID_FLAG(MBEDTLS_MD_SHA224) |
+		MBEDTLS_X509_ID_FLAG(MBEDTLS_MD_SHA256) |
+		MBEDTLS_X509_ID_FLAG(MBEDTLS_MD_SHA384) |
+		MBEDTLS_X509_ID_FLAG(MBEDTLS_MD_SHA512),
+	0xFFFFFFF, /* any public key algorithm */
+	0xFFFFFFF, /* any curve */
+	2048, /* minimum RSA key size in bits */
+};
+
 static int _parse_validate_certs(struct dl_list *certs_raw, bool oem_signable,
 				 struct mbedtls_x509_crt *certs)
 {
@@ -703,8 +718,9 @@ static int _parse_validate_certs(struct dl_list *certs_raw, bool oem_signable,
 
 	unsigned int flags;
 	int res;
-	res = mbedtls_x509_crt_verify(certs, &cacerts, NULL, NULL, &flags,
-				      pv_signature_print_cert, NULL);
+	res = mbedtls_x509_crt_verify_with_profile(
+		certs, &cacerts, NULL, &pv_signature_x509_profile, NULL, &flags,
+		pv_signature_print_cert, NULL);
 	if (res) {
 		pv_log(ERROR, "cert chain could not be verified %d", res);
 		goto out;
