@@ -66,6 +66,14 @@ Setting `PH_CREDS_PROXY_HOST` and `PH_CREDS_PROXY_PORT` [configuration keys](../
 * **Forward proxy** (`0`, the default): the device opens a plain TCP connection to the proxy and asks with an HTTP `CONNECT` to open a tunnel to the Hub. TLS then runs end to end through that tunnel.
 * **Reverse proxy** (`1`): the device talks TLS straight to the proxy as if it were the Hub. Exception being object downloads and uploads, which go directly to the storage addresses the Hub hands out.
 
+#### Hub address
+
+`PH_CREDS_HOST` takes a hostname or an IP address. When it is an IP address and the device is built with Mbed TLS 3.6, the Hub certificate must list that address as an `iPAddress` entry in its Subject Alternative Name; the certificate common name or a DNS entry holding the address no longer match. Check what a certificate holds with:
+
+```bash
+openssl x509 -in hub.crt -noout -ext subjectAltName
+```
+
 ## Other Remote Controllers
 
 It is also possible to control Pantavisor using any other server. For that, it is necessary to implement a container that performs the communication between the server itself and [Pantavisor](local-control.md).
