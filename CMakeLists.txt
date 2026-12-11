@@ -686,6 +686,18 @@ add_executable(test-pv-ipam
 			ipam.c ipam.h
 )
 install(TARGETS test-pv-ipam DESTINATION bin)
+
+add_executable(test-pv-signature-ecdsa
+			signature_ecdsa.test.c
+			signature_ecdsa.c signature_ecdsa.h
+)
+target_include_directories(test-pv-signature-ecdsa PRIVATE
+	${PANTAVISOR_RUNTIME_MBEDTLS_INCLUDE_DIR}
+)
+target_link_libraries(test-pv-signature-ecdsa
+	${PANTAVISOR_RUNTIME_MBEDTLS_LIBRARIES}
+)
+install(TARGETS test-pv-signature-ecdsa DESTINATION bin)
 ENDIF()
 
 enable_testing()
@@ -693,4 +705,5 @@ enable_testing()
 IF(PANTAVISOR_TESTS)
 add_test(NAME volumes-perms COMMAND test-pv-volumes-perms)
 add_test(NAME ipam COMMAND test-pv-ipam)
+add_test(NAME signature-ecdsa COMMAND test-pv-signature-ecdsa)
 ENDIF()
