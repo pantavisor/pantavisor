@@ -686,6 +686,22 @@ add_executable(test-pv-ipam
 			ipam.c ipam.h
 )
 install(TARGETS test-pv-ipam DESTINATION bin)
+
+add_executable(test-pv-signature-ecdsa
+			signature_ecdsa.test.c
+			signature_ecdsa.c signature_ecdsa.h
+)
+find_path(PANTAVISOR_TEST_MBEDTLS_INCLUDE_DIRS mbedtls/pk.h)
+find_library(PANTAVISOR_TEST_MBEDX509_LIBRARY mbedx509)
+find_library(PANTAVISOR_TEST_MBEDCRYPTO_LIBRARY mbedcrypto)
+target_include_directories(test-pv-signature-ecdsa PRIVATE
+	${PANTAVISOR_TEST_MBEDTLS_INCLUDE_DIRS}
+)
+target_link_libraries(test-pv-signature-ecdsa
+	${PANTAVISOR_TEST_MBEDX509_LIBRARY}
+	${PANTAVISOR_TEST_MBEDCRYPTO_LIBRARY}
+)
+install(TARGETS test-pv-signature-ecdsa DESTINATION bin)
 ENDIF()
 
 enable_testing()
@@ -693,4 +709,5 @@ enable_testing()
 IF(PANTAVISOR_TESTS)
 add_test(NAME volumes-perms COMMAND test-pv-volumes-perms)
 add_test(NAME ipam COMMAND test-pv-ipam)
+add_test(NAME signature-ecdsa COMMAND test-pv-signature-ecdsa)
 ENDIF()
