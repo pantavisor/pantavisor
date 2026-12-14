@@ -57,7 +57,9 @@ if [ -z "$PVUSER" ] && [ -n "$newcreds" ]; then
 	# --caps runs us as the uid of the container's first process
 	uid=$(awk '/^Uid:/ { print $3; exit }' "/proc/$p/status")
 	# read the container's passwd from inside the container, with its own credentials
-	passwd_line=$(timeout 5 nsenter --target "$p" --mount --uts --ipc --net --pid --caps -- cat /etc/passwd 2>/dev/null |
+	# the device busybox is built without timeout
+	command -v timeout >/dev/null 2>&1 && tmo="timeout 5" || tmo=
+	passwd_line=$($tmo nsenter --target "$p" --mount --uts --ipc --net --pid --caps -- cat /etc/passwd 2>/dev/null |
 		head -c 65536 | awk -F: -v uid="$uid" '$3 == uid { print; exit }')
 	IFS=":" read -r PVUSER _ _ _ _ home shell 2>/dev/null << EOF
 $passwd_line
