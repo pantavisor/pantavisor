@@ -442,7 +442,10 @@ static pv_state_t pv_wait_network(struct pantavisor *pv)
 
 	// we don't want to rollback local revisions because of failing Hub comms
 	// which could happen when remote mode is forced on them
-	if (pv_update_is_local() || pv_update_is_devmode())
+	// a revision committed before can only be re-run by a rescue boot, which
+	// may well be offline
+	if (pv_update_is_local() || pv_update_is_devmode() ||
+	    pv_update_is_rerun())
 		goto out;
 
 	if (pv_update_is_inprogress() && !pv_pantahub_is_reporting()) {

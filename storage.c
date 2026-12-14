@@ -771,6 +771,53 @@ static char *pv_storage_get_file_date(const char *path)
 	return date;
 }
 
+char *pv_storage_get_latest_done_rev(bool (*skip)(const char *rev, void *ctx),
+				     void *ctx)
+{
+	char path[PATH_MAX];
+	struct stat st;
+	struct dl_list revisions; // pv_path
+	struct pv_path *r;
+	char *best = NULL;
+	time_t best_mtime = 0;
+
+	dl_list_init(&revisions);
+	if (pv_storage_get_revisions(&revisions)) {
+		pv_log(ERROR, "error parsing revs on disk for rescue");
+		goto out;
+	}
+
+	dl_list_for_each(r, &revisions, struct pv_path, list)
+	{
+		if (pv_storage_is_not_revision(r->path) ||
+		    pv_revname_is_devmode(r->path, NULL))
+			continue;
+
+		if (skip && skip(r->path, ctx))
+			continue;
+
+		pv_paths_storage_trail_pv_file(path, PATH_MAX, r->path,
+					       DONE_FNAME);
+		if (stat(path, &st) != 0)
+			continue;
+
+		if (best && st.st_mtime <= best_mtime)
+			continue;
+
+		char *dup = strdup(r->path);
+		if (!dup)
+			continue;
+
+		free(best);
+		best = dup;
+		best_mtime = st.st_mtime;
+	}
+
+out:
+	pv_storage_free_subdir(&revisions);
+	return best;
+}
+
 char *pv_storage_get_revisions_string()
 {
 	int len = 1, line_len;

@@ -141,13 +141,13 @@ EFI/BOOT/BOOT<arch>.EFI
 pv_rev
 ```
 
-The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost. When a revision is [committed](updates.md#done), Pantavisor also copies its UKI to `EFI/BOOT/BOOT<arch>.EFI` on that partition (`BOOTAA64.EFI` on arm64, `BOOTX64.EFI` on x86_64). This is the default path the firmware boots when it has no `Boot####` entry, so the device still starts the committed revision. This is automatic; there is nothing to configure.
+`EFI/BOOT/BOOT<arch>.EFI` (`BOOTAA64.EFI` on arm64, `BOOTX64.EFI` on x86_64) is the path the firmware boots when it has no `Boot####` entry. On both partitions it is a rescue image built with the image: the same kernel and initramfs as the UKI, with the word `pv_efiab_rescue` added to the kernel command line. Pantavisor never writes it. The rescue image is described in [Rescue](#uefi-ab-rescue).
 
 To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that does not hold the committed revision, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error). If the device boots the other partition while this one holds the committed revision, as after a power cut during the commit, Pantavisor moves the committed partition to the front of `BootOrder` and reboots into it.
 
 [Devmode](devmode.md) uses the same try and never commits it. A new devmode revision is written over the partition of the running try, never over the committed one. Before a reboot that devmode asks for, Pantavisor sets `BootNext` to the partition holding the devmode revision again. `BootOrder` is not changed, so a reset or a power loss boots the committed partition, and the devmode revision is marked as [rolled back](devmode.md#fallback-to-the-last-commit).
 
-Pantavisor creates its `Boot####` entries, `Pantavisor A` and `Pantavisor B`, when they are missing. It knows which partition booted from the `LoaderDevicePartUUID` EFI variable, so the UKI stub must set it, as [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) does.
+Pantavisor creates its `Boot####` entries when they are missing: `Pantavisor A` and `Pantavisor B` for the two UKIs, and `Pantavisor rescue A` and `Pantavisor rescue B` for the two rescue images. `BootOrder` lists the committed slot, the other slot, the two rescue entries, and then the entries that are not Pantavisor's. It knows which partition booted from the `LoaderDevicePartUUID` EFI variable, so the UKI stub must set it, as [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) does.
 
 If the partition that did not boot cannot be mounted, Pantavisor keeps running the revision that booted and refuses to install updates until that partition can be read again on a later boot.
 
@@ -163,6 +163,28 @@ The boot entries and Pantavisor's own variables, `pv_rev` and `pv_try`, can be l
 ```
 ls /sys/firmware/efi/efivars | grep -E '^(Boot|pv_)'
 ```
+
+#### Rescue {#uefi-ab-rescue}
+
+A device ends up in the rescue image when the firmware finds neither slot bootable: after the EFI variables were wiped, or when both UKIs fail to load. The rescue entries come after the two slots in `BootOrder`, so the device reaches rescue only when neither slot's UKI loads. The rescue image runs no containers. It picks a revision, installs its UKI on a slot, and reboots into it as a try. Pantavisor keeps two files in [storage](storage.md) for this:
+
+```
+cat /storage/boot/efiab.txt
+cat /storage/boot/efiab-rescue.txt
+```
+
+* `efiab.txt` holds the committed revision, one line. It is written at every commit.
+* `efiab-rescue.txt` is only there while rescue is working. It has `try=<revision>` for the attempt in flight, and one `failed=<revision>` line for each revision rescue gave up on. It is removed at the next commit, and after a normal boot of the committed revision.
+
+Rescue first marks a `try=` revision from the last run as failed. It then picks the first revision that is not failed and that passes its checks: the committed revision, then the newest revision that has `.pv/done`, and the factory revision `0` last when the device never committed an update. A revision passes when `trails/<rev>/.pv/done` exists, its state signature verifies, and `trails/<rev>/.pv/pantavisor.efi` matches the hash in its state. A revision that fails a check is marked failed with the reason on the console.
+
+If no revision is left, rescue stops with an error on the console and does not reboot:
+
+```
+efiab: rescue: no revision left to boot (failed: 12 11 0); this device needs to be reflashed
+```
+
+The trail layout, `.pv/done`, `.pv/pantavisor.efi`, `efiab.txt`, `efiab-rescue.txt`, and the `pv_try` and `pv_rev` variables with their GUID are a fixed interface: rescue images already on devices rely on them.
 
 ## Boot assets
 

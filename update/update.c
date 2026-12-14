@@ -1075,6 +1075,15 @@ bool pv_update_is_local()
 	return pv_storage_is_revision_local(u->rev);
 }
 
+bool pv_update_is_rerun()
+{
+	struct pv_update *u = _get_update_instance();
+	if (!u)
+		return false;
+
+	return pv_storage_is_rev_done(u->rev);
+}
+
 bool pv_update_is_devmode()
 {
 	struct pv_update *u = _get_update_instance();

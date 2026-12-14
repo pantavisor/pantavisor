@@ -24,6 +24,7 @@
 #define PV_EFI_UTILS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <sys/types.h>
 #include <stdint.h>
 #include <linux/limits.h>
@@ -51,7 +52,7 @@ static inline char pv_efi_slot_to_char(enum pv_efi_slot slot)
 	return '\0';
 }
 
-#define PV_EFI_BOOT_SZ (128)
+#define PV_EFI_BOOT_SZ (256)
 // 72 bytes in UTF-16LE -> 36 in ASCII
 #define PV_EFI_GPT_ENTRY_NAME_MAX (36)
 // len + '\0'
@@ -64,6 +65,7 @@ struct pv_efi_esp {
 	char dev[PATH_MAX];
 	char rev[1024];
 	uint16_t bootvar;
+	uint16_t rescue_bootvar;
 	enum pv_efi_slot slot;
 	uint32_t partnum;
 	uint64_t start;
@@ -83,8 +85,9 @@ int pv_efi_esp_file_save(struct pv_efi_esp *esp, const char *fname,
 int pv_efi_esp_file_remove(struct pv_efi_esp *esp, const char *fname);
 bool pv_efi_esp_file_exists(struct pv_efi_esp *esp, const char *fname);
 
-void pv_efi_boot_var_init(struct pv_efi_esp *esp, uint8_t buf[PV_EFI_BOOT_SZ]);
-bool pv_efi_boot_var_exists(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num);
+size_t pv_efi_boot_var_init(struct pv_efi_esp *esp, const char *desc,
+			    const char *path, uint8_t buf[PV_EFI_BOOT_SZ]);
+bool pv_efi_boot_var_exists(const uint8_t *boot, size_t len, uint16_t *num);
 void pv_efi_var_get_path(const char *name, enum pv_efi_ns ns,
 			 char fname[PATH_MAX]);
 

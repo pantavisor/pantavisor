@@ -72,49 +72,13 @@
 
 #define PV_EFI_GPT_ENTRY_SIZE (128)
 
-// clang-format off
-static const uint8_t boot_tmpl[] = {
-	// 0x00 load option attributes: LOAD_OPTION_ACTIVE
-	0x01, 0x00, 0x00, 0x00,
-	// 0x04 FilePathListLength: 42 (HD) + 50 (File) + 4 (End) = 96
-	0x60, 0x00,
-	// 0x06 Description "Pantavisor ?" UTF-16LE + NUL (26 bytes)
-	'P', 0, 'a', 0, 'n', 0, 't', 0, 'a', 0, 'v', 0,
-	'i', 0, 's', 0, 'o', 0, 'r', 0, ' ', 0,
-	'?', 0,
-	0x00, 0x00,
-	// 0x20 HD node: type 4, subtype 1, length 42
-	// PV_EFI_TMPL_OFF_PARTNUM
-	// PV_EFI_TMPL_OFF_START_LBA
-	// PV_EFI_TMPL_OFF_SIZE
-	// PV_EFI_TMPL_OFF_GUID
-	0x04, 0x01, 0x2a, 0x00,
-	0x00, 0x00, 0x00, 0x00,
-	0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0,
-	0x02,
-	0x02,
-	// 0x4A File node: type 4, subtype 4, length 50
-	0x04, 0x04, 0x32, 0x00,
-	// 0x4E "\EFI\pantavisor\pv.efi" UTF-16LE + NUL (46 bytes)
-	'\\', 0, 'E', 0, 'F', 0, 'I', 0, '\\', 0,
-	'p', 0, 'a', 0, 'n', 0, 't', 0, 'a', 0, 'v', 0, 'i', 0, 's', 0,
-	'o', 0, 'r', 0, '\\', 0,
-	'p', 0, 'v', 0, '.', 0, 'e', 0, 'f', 0, 'i', 0,
-	0x00, 0x00,
-	// 0x7C End node
-	0x7f, 0xff, 0x04, 0x00,
-};
-// clang-format on
-
-#define PV_EFI_TMPL_OFF_DESC (0x06)
-#define PV_EFI_TMPL_OFF_SLOT (0x1C)
-#define PV_EFI_TMPL_OFF_PARTNUM (0x24)
-#define PV_EFI_TMPL_OFF_START_LBA (0x28)
-#define PV_EFI_TMPL_OFF_SIZE (0x30)
-#define PV_EFI_TMPL_OFF_GUID (0x38)
+#define PV_EFI_LOAD_OPTION_ACTIVE (0x01)
+#define PV_EFI_BOOT_OFF_PATHLEN (0x04)
+#define PV_EFI_BOOT_OFF_DESC (0x06)
+// type 4 (media), subtype 1 (hard drive), length 42
+#define PV_EFI_HD_NODE_LEN (42)
+#define PV_EFI_FILE_NODE_HDR (4)
+#define PV_EFI_END_NODE_LEN (4)
 
 struct pv_efi_gpt_hdr {
 	uint64_t entry_lba;
@@ -155,20 +119,82 @@ void pv_efi_var_get_path(const char *name, enum pv_efi_ns ns,
 	SNPRINTF_WTRUNC(fname, PATH_MAX, "%s/%s-%s", PV_EFI_VARS, name, guid);
 }
 
-void pv_efi_boot_var_init(struct pv_efi_esp *esp, uint8_t buf[PV_EFI_BOOT_SZ])
+// writes an ASCII string as UTF-16LE + NUL, returns the bytes written
+static size_t pv_efi_put_utf16(uint8_t *dst, const char *str)
 {
+	size_t n = 0;
+
+	for (; *str; str++) {
+		dst[n++] = (uint8_t)*str;
+		dst[n++] = 0;
+	}
+	dst[n++] = 0;
+	dst[n++] = 0;
+
+	return n;
+}
+
+size_t pv_efi_boot_var_init(struct pv_efi_esp *esp, const char *desc,
+			    const char *path, uint8_t buf[PV_EFI_BOOT_SZ])
+{
+	size_t desc_sz = (strlen(desc) + 1) * 2;
+	size_t path_sz = (strlen(path) + 1) * 2;
+	size_t total = PV_EFI_BOOT_OFF_DESC + desc_sz + PV_EFI_HD_NODE_LEN +
+		       PV_EFI_FILE_NODE_HDR + path_sz + PV_EFI_END_NODE_LEN;
+
+	if (total > PV_EFI_BOOT_SZ) {
+		pv_log(ERROR, "boot entry too long: %s", desc);
+		return 0;
+	}
+
+	uint32_t attr = htole32(PV_EFI_LOAD_OPTION_ACTIVE);
+	uint16_t pathlen = htole16(PV_EFI_HD_NODE_LEN + PV_EFI_FILE_NODE_HDR +
+				   path_sz + PV_EFI_END_NODE_LEN);
+	uint16_t filelen = htole16(PV_EFI_FILE_NODE_HDR + path_sz);
 	uint32_t pn = htole32(esp->partnum);
 	uint64_t st = htole64(esp->start);
 	uint64_t sz = htole64(esp->size);
 
-	char slot_chr = pv_efi_slot_to_char(esp->slot);
+	memset(buf, 0, PV_EFI_BOOT_SZ);
 
-	memcpy(buf, boot_tmpl, sizeof(boot_tmpl));
-	buf[PV_EFI_TMPL_OFF_SLOT] = slot_chr;
-	memcpy(buf + PV_EFI_TMPL_OFF_PARTNUM, &pn, sizeof(pn));
-	memcpy(buf + PV_EFI_TMPL_OFF_START_LBA, &st, sizeof(st));
-	memcpy(buf + PV_EFI_TMPL_OFF_SIZE, &sz, sizeof(sz));
-	memcpy(buf + PV_EFI_TMPL_OFF_GUID, esp->guid_raw, 16);
+	uint8_t *p = buf;
+	memcpy(p, &attr, sizeof(attr));
+	p += sizeof(attr);
+	memcpy(p, &pathlen, sizeof(pathlen));
+	p += sizeof(pathlen);
+	p += pv_efi_put_utf16(p, desc);
+
+	// HD node
+	*p++ = 0x04;
+	*p++ = 0x01;
+	*p++ = PV_EFI_HD_NODE_LEN;
+	*p++ = 0x00;
+	memcpy(p, &pn, sizeof(pn));
+	p += sizeof(pn);
+	memcpy(p, &st, sizeof(st));
+	p += sizeof(st);
+	memcpy(p, &sz, sizeof(sz));
+	p += sizeof(sz);
+	memcpy(p, esp->guid_raw, 16);
+	p += 16;
+	// partition format: GPT, signature type: GUID
+	*p++ = 0x02;
+	*p++ = 0x02;
+
+	// file path node
+	*p++ = 0x04;
+	*p++ = 0x04;
+	memcpy(p, &filelen, sizeof(filelen));
+	p += sizeof(filelen);
+	p += pv_efi_put_utf16(p, path);
+
+	// end node
+	*p++ = 0x7f;
+	*p++ = 0xff;
+	*p++ = PV_EFI_END_NODE_LEN;
+	*p++ = 0x00;
+
+	return p - buf;
 }
 
 static void pv_efi_umount(const char *dir)
@@ -691,7 +717,7 @@ int pv_efi_esp_umount(struct pv_efi_esp *esp)
 	return ret;
 }
 
-bool pv_efi_boot_var_exists(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num)
+bool pv_efi_boot_var_exists(const uint8_t *boot, size_t blen, uint16_t *num)
 {
 	*num = 0;
 	DIR *dir = opendir(PV_EFI_VARS);
@@ -726,14 +752,20 @@ bool pv_efi_boot_var_exists(uint8_t boot[PV_EFI_BOOT_SZ], uint16_t *num)
 		uint8_t *data = buf + PV_EFI_VAR_HEADER_MAX;
 		ssize_t dlen = len - PV_EFI_VAR_HEADER_MAX;
 
-		// description is "Pantavisor X" so 12 + '\0' = 13
-		// on UTF-16LE is 26
-		if (dlen < PV_EFI_TMPL_OFF_DESC + 26 ||
-		    memcmp(&boot[PV_EFI_TMPL_OFF_DESC],
-			   &data[PV_EFI_TMPL_OFF_DESC], 26))
+		// match on the whole description, including its NUL
+		size_t desc_sz = 0;
+		while (PV_EFI_BOOT_OFF_DESC + desc_sz + 1 < blen &&
+		       (boot[PV_EFI_BOOT_OFF_DESC + desc_sz] ||
+			boot[PV_EFI_BOOT_OFF_DESC + desc_sz + 1]))
+			desc_sz += 2;
+		desc_sz += 2;
+
+		if (dlen < 0 || (size_t)dlen < PV_EFI_BOOT_OFF_DESC + desc_sz ||
+		    memcmp(&boot[PV_EFI_BOOT_OFF_DESC],
+			   &data[PV_EFI_BOOT_OFF_DESC], desc_sz))
 			continue;
 
-		ret = dlen == PV_EFI_BOOT_SZ && !memcmp(boot, data, dlen);
+		ret = (size_t)dlen == blen && !memcmp(boot, data, blen);
 		*num = n;
 		goto out;
 	}
