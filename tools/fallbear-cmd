@@ -42,14 +42,30 @@ if [ -n "$plat_tty" ]; then
 	exec lxc-console $lxc_path_opt --name "$plat" -t "$plat_tty"
 fi
 
-PVUSER=${PVUSER:-root}
-echo_debug "PVUSER: $PVUSER"
+# check if nsenter supports --caps
+caps=
+if nsenter --caps /bin/true &>/dev/null; then
+	caps=--caps
+fi
 
 # get home directory and login shell from passwd entry, format is:
 # name:password:UID:GID:GECOS:directory:shell
-IFS=":" read -r _ _ _ _ _ home shell 2>/dev/null << EOF
+if [ -z "$PVUSER" ] && [ -n "$caps" ]; then
+	# --caps runs us as the uid of the container's first process
+	uid=$(awk '/^Uid:/ { print $3; exit }' "/proc/$p/status")
+	IFS=":" read -r PVUSER _ _ _ _ home shell 2>/dev/null << EOF
+$(awk -F: -v uid="$uid" '$3 == uid { print; exit }' "/proc/$p/root/etc/passwd" 2>/dev/null)
+EOF
+	PVUSER=${PVUSER:-$uid}
+	# a service account's nologin shell would refuse our command
+	case "$shell" in */nologin|*/false) shell= ;; esac
+else
+	PVUSER=${PVUSER:-root}
+	IFS=":" read -r _ _ _ _ _ home shell 2>/dev/null << EOF
 $(nsenter --target "$p" --mount -- grep "^$PVUSER:" /etc/passwd)
 EOF
+fi
+echo_debug "PVUSER: $PVUSER"
 
 # set default values if no passwd entry was found
 shell="${shell:-/bin/sh}"
@@ -83,13 +99,7 @@ echo_debug running command: "$@"
 # of the calling (i.e. this) process.
 set -- sh -c "[ -x '$home' ] && cd '$home'; "'exec "$@"' sh "$@"
 
-# check if nsenter supports --caps
-caps=
-if nsenter --caps /bin/true &>/dev/null; then
-	caps=--caps
-fi
-
-# check if nsenter supports -C 
+# check if nsenter supports -C
 cgroups=
 if nsenter -t $$ -C /bin/true &>/dev/null; then
 	cgroups=-C
