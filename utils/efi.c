@@ -189,80 +189,6 @@ static void pv_efi_utf16le_to_str(char *dst, size_t dst_len, const uint8_t *src,
 	dst[j] = '\0';
 }
 
-static bool pv_efi_uevent_key_match(const char *uevent_path, const char *key,
-				    const char *value)
-{
-	FILE *fd = fopen(uevent_path, "r");
-	if (!fd)
-		return false;
-
-	char line[256];
-	char expected[256] = { 0 };
-	snprintf(expected, sizeof(expected), "%s=%s", key, value);
-
-	bool ret = false;
-
-	while (fgets(line, sizeof(line), fd)) {
-		line[strcspn(line, "\n")] = '\0';
-		if (!strcasecmp(line, expected)) {
-			ret = true;
-			break;
-		}
-	}
-	fclose(fd);
-	return ret;
-}
-
-static int pv_efi_search_disk(const char *uuid, char devpath[PATH_MAX])
-{
-	const char *tmpl = "/dev/%s";
-	memset(devpath, 0, PATH_MAX);
-
-	DIR *dir = opendir(PV_EFI_BLOCK_DIR);
-	if (!dir) {
-		pv_log(DEBUG, "couldn't open %s: %s", PV_EFI_BLOCK_DIR,
-		       strerror(errno));
-		return -1;
-	}
-
-	const char *uevent_path_tmpl = PV_EFI_BLOCK_PATH "/uevent";
-	struct dirent *entry = NULL;
-	char name[NAME_MAX] = { 0 };
-
-	while ((entry = readdir(dir))) {
-		char uevent_path[PATH_MAX] = { 0 };
-		SNPRINTF_WTRUNC(uevent_path, sizeof(uevent_path),
-				uevent_path_tmpl, entry->d_name);
-
-		if (pv_efi_uevent_key_match(uevent_path, "PARTUUID", uuid)) {
-			SNPRINTF_WTRUNC(name, sizeof(name), "%s",
-					entry->d_name);
-			break;
-		}
-	}
-
-	closedir(dir);
-
-	if (!*name) {
-		pv_log(DEBUG, "disk not found");
-		return -1;
-	}
-
-	char link[PATH_MAX] = { 0 };
-	char real[PATH_MAX] = { 0 };
-	snprintf(link, sizeof(link), PV_EFI_BLOCK_PATH, name);
-	if (!realpath(link, real)) {
-		pv_log(DEBUG, "couldn't get disk: %s has no real path", link);
-		return -1;
-	}
-
-	*strrchr(real, '/') = '\0';
-	const char *disk = strrchr(real, '/') + 1;
-	SNPRINTF_WTRUNC(devpath, PATH_MAX, tmpl, disk);
-
-	return 0;
-}
-
 static int pv_efi_get_loader_uuid(char uuid[PV_EFI_UUID_MAX])
 {
 	int ret = -1;
@@ -323,6 +249,97 @@ static int pv_efi_gpt_header(int fd, uint32_t blocksize,
 	return 0;
 }
 
+static void pv_efi_guid_to_str(char str[PV_EFI_UUID_MAX], const uint8_t *guid)
+{
+	snprintf(str, PV_EFI_UUID_MAX,
+		 "%02x%02x%02x%02x-%02x%02x-%02x%02x-"
+		 "%02x%02x-%02x%02x%02x%02x%02x%02x",
+		 guid[3], guid[2], guid[1], guid[0], guid[5], guid[4], guid[7],
+		 guid[6], guid[8], guid[9], guid[10], guid[11], guid[12],
+		 guid[13], guid[14], guid[15]);
+}
+
+static bool pv_efi_disk_has_part(const char *devpath, const char *uuid)
+{
+	int fd = open(devpath, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+
+	bool found = false;
+	uint32_t blocksz = 0;
+	struct pv_efi_gpt_hdr hdr = { 0 };
+
+	if (ioctl(fd, BLKSSZGET, &blocksz) == -1 ||
+	    pv_efi_gpt_header(fd, blocksz, &hdr) != 0)
+		goto out;
+
+	for (uint32_t i = 0; i < hdr.n_parts && !found; i++) {
+		uint8_t buf[PV_EFI_GPT_ENTRY_SIZE] = { 0 };
+		off_t offset = (off_t)hdr.entry_lba * blocksz +
+			       (off_t)i * hdr.entry_sz;
+
+		if (lseek(fd, offset, SEEK_SET) != offset ||
+		    pv_fs_file_read_nointr(fd, buf, sizeof(buf)) <
+			    (ssize_t)sizeof(buf))
+			break;
+
+		char guid[PV_EFI_UUID_MAX] = { 0 };
+		pv_efi_guid_to_str(guid, &buf[PV_EFI_GPT_ENTRY_OFF_UUID]);
+		found = !strcasecmp(guid, uuid);
+	}
+
+out:
+	close(fd);
+	return found;
+}
+
+// Reads the GPTs: the PARTUUID uevent key only exists since Linux 6.13.
+static int pv_efi_search_disk(const char *uuid, char devpath[PATH_MAX])
+{
+	memset(devpath, 0, PATH_MAX);
+
+	DIR *dir = opendir(PV_EFI_BLOCK_DIR);
+	if (!dir) {
+		pv_log(ERROR, "couldn't open %s: %s", PV_EFI_BLOCK_DIR,
+		       strerror(errno));
+		return -1;
+	}
+
+	struct dirent *entry = NULL;
+	while ((entry = readdir(dir))) {
+		if (entry->d_name[0] == '.')
+			continue;
+
+		char path[PATH_MAX] = { 0 };
+		SNPRINTF_WTRUNC(path, sizeof(path),
+				PV_EFI_BLOCK_PATH "/partition", entry->d_name);
+		if (pv_fs_path_exist(path))
+			continue;
+
+		char size[32] = { 0 };
+		SNPRINTF_WTRUNC(path, sizeof(path), PV_EFI_BLOCK_PATH "/size",
+				entry->d_name);
+		if (pv_fs_file_read_to_buf(path, size, sizeof(size) - 1) < 0 ||
+		    strtoull(size, NULL, 10) == 0)
+			continue;
+
+		SNPRINTF_WTRUNC(path, sizeof(path), "/dev/%s", entry->d_name);
+		if (pv_efi_disk_has_part(path, uuid)) {
+			SNPRINTF_WTRUNC(devpath, PATH_MAX, "%s", path);
+			break;
+		}
+	}
+
+	closedir(dir);
+
+	if (!*devpath) {
+		pv_log(ERROR, "no disk holds the boot partition %s", uuid);
+		return -1;
+	}
+
+	return 0;
+}
+
 static int pv_efi_gpt_entry_data_get(struct pv_efi_esp *esp)
 {
 	if (!bootdev.guid[0]) {
@@ -374,13 +391,7 @@ static int pv_efi_gpt_entry_data_get(struct pv_efi_esp *esp)
 
 	uint8_t *guid = &buf[PV_EFI_GPT_ENTRY_OFF_UUID];
 	memcpy(esp->guid_raw, guid, 16);
-
-	const char *tmpl = "%02x%02x%02x%02x-%02x%02x-%02x%02x-"
-			   "%02x%02x-%02x%02x%02x%02x%02x%02x";
-
-	snprintf(esp->guid, sizeof(esp->guid), tmpl, guid[3], guid[2], guid[1],
-		 guid[0], guid[5], guid[4], guid[7], guid[6], guid[8], guid[9],
-		 guid[10], guid[11], guid[12], guid[13], guid[14], guid[15]);
+	pv_efi_guid_to_str(esp->guid, guid);
 
 	memcpy(&esp->start, &buf[PV_EFI_GPT_ENTRY_OFF_FIRST_LBA],
 	       sizeof(esp->start));
