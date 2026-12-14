@@ -42,23 +42,34 @@ if [ -n "$plat_tty" ]; then
 	exec lxc-console $lxc_path_opt --name "$plat" -t "$plat_tty"
 fi
 
-# check if nsenter supports --caps
-caps=
-if nsenter --caps /bin/true &>/dev/null; then
-	caps=--caps
+# the new nsenter --caps takes uid, gid, groups and caps of the target; older
+# ones only trim the capabilities and stay root
+newcreds=
+if nsenter --help 2>&1 | grep -q "Take uid, gid, groups and caps"; then
+	newcreds=1
 fi
 
 # get home directory and login shell from passwd entry, format is:
 # name:password:UID:GID:GECOS:directory:shell
-if [ -z "$PVUSER" ] && [ -n "$caps" ]; then
+if [ -z "$PVUSER" ] && [ -n "$newcreds" ]; then
 	# --caps runs us as the uid of the container's first process
 	uid=$(awk '/^Uid:/ { print $3; exit }' "/proc/$p/status")
+	# read the container's passwd from inside the container, with its own credentials
+	passwd_line=$(timeout 5 nsenter --target "$p" --mount --uts --ipc --net --pid --caps -- cat /etc/passwd 2>/dev/null |
+		head -c 65536 | awk -F: -v uid="$uid" '$3 == uid { print; exit }')
 	IFS=":" read -r PVUSER _ _ _ _ home shell 2>/dev/null << EOF
-$(awk -F: -v uid="$uid" '$3 == uid { print; exit }' "/proc/$p/root/etc/passwd" 2>/dev/null)
+$passwd_line
 EOF
 	PVUSER=${PVUSER:-$uid}
 	# a service account's nologin shell would refuse our command
 	case "$shell" in */nologin|*/false) shell= ;; esac
+	# accept only absolute paths made of printable characters
+	valid_path() {
+		case "$1" in /*) ;; *) return 1 ;; esac
+		[ -z "$(printf %s "$1" | LC_ALL=C tr -d '[:print:]')" ]
+	}
+	valid_path "$home" || home=
+	valid_path "$shell" || shell=
 else
 	PVUSER=${PVUSER:-root}
 	IFS=":" read -r _ _ _ _ _ home shell 2>/dev/null << EOF
@@ -97,7 +108,13 @@ echo_debug running command: "$@"
 # where argv0 is set to its default value "sh". The arguments to exec are in
 # single quotes, so that the called sh process expands those arguments instead
 # of the calling (i.e. this) process.
-set -- sh -c "[ -x '$home' ] && cd '$home'; "'exec "$@"' sh "$@"
+set -- sh -c '[ -x "$1" ] && cd -- "$1"; shift; exec "$@"' sh "$home" "$@"
+
+# check if nsenter supports --caps
+caps=
+if nsenter -t $$ --caps /bin/true &>/dev/null; then
+	caps=--caps
+fi
 
 # check if nsenter supports -C
 cgroups=
