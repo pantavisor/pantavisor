@@ -137,10 +137,11 @@ In this mode, there is no bootloader: the UEFI firmware boots the [UKI](#boot-as
 
 ```
 EFI/pantavisor/pv.efi
+EFI/BOOT/BOOT<arch>.EFI
 pv_rev
 ```
 
-The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost.
+The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost. When a revision is [committed](updates.md#done), Pantavisor also copies its UKI to `EFI/BOOT/BOOT<arch>.EFI` on that partition (`BOOTAA64.EFI` on arm64, `BOOTX64.EFI` on x86_64). This is the default path the firmware boots when it has no `Boot####` entry, so the device still starts the committed revision. This is automatic; there is nothing to configure.
 
 To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that does not hold the committed revision, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error). If the device boots the other partition while this one holds the committed revision, as after a power cut during the commit, Pantavisor moves the committed partition to the front of `BootOrder` and reboots into it.
 

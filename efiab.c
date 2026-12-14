@@ -52,6 +52,24 @@
 #define PV_EFIAB_UKI_NAME "pantavisor.efi"
 #define PV_EFIAB_COMMITTED_NAME "pv_committed"
 
+#if defined(__x86_64__)
+#define PV_EFIAB_FALLBACK_NAME "BOOTX64.EFI"
+#elif defined(__i386__)
+#define PV_EFIAB_FALLBACK_NAME "BOOTIA32.EFI"
+#elif defined(__aarch64__)
+#define PV_EFIAB_FALLBACK_NAME "BOOTAA64.EFI"
+#elif defined(__arm__)
+#define PV_EFIAB_FALLBACK_NAME "BOOTARM.EFI"
+#elif defined(__riscv) && __riscv_xlen == 64
+#define PV_EFIAB_FALLBACK_NAME "BOOTRISCV64.EFI"
+#elif defined(__riscv) && __riscv_xlen == 32
+#define PV_EFIAB_FALLBACK_NAME "BOOTRISCV32.EFI"
+#elif defined(__loongarch64)
+#define PV_EFIAB_FALLBACK_NAME "BOOTLOONGARCH64.EFI"
+#else
+#error "efiab: unknown UEFI removable-media file name for this architecture"
+#endif
+
 struct pv_efiab {
 	struct pv_efi_esp esp_a;
 	struct pv_efi_esp esp_b;
@@ -184,83 +202,95 @@ static char *pv_efiab_sha_from_state(struct pv_state *state)
 	return obj ? obj->id : NULL;
 }
 
-static bool pv_efiab_uki_equals(const char *cur_path, const char *new_path,
-				const char *new_sha)
+static bool pv_efiab_uki_equals(const char *dst_path, const char *src_path,
+				const char *src_sha)
 {
-	struct stat cur_st;
-	struct stat new_st;
+	struct stat dst_st = { 0 };
+	struct stat src_st = { 0 };
 
-	if (stat(cur_path, &cur_st) != 0 || stat(new_path, &new_st) != 0)
+	if (stat(dst_path, &dst_st) != 0 || stat(src_path, &src_st) != 0)
 		return false;
 
-	if (cur_st.st_size != new_st.st_size)
+	if (dst_st.st_size != src_st.st_size)
 		return false;
 
-	char *cur_sha = pv_storage_calculate_sha256sum(cur_path);
-	bool eq = cur_sha && !strcmp(cur_sha, new_sha);
+	char *cur_sha = pv_storage_calculate_sha256sum(dst_path);
+	bool eq = cur_sha && !strcmp(cur_sha, src_sha);
 	free(cur_sha);
 
 	return eq;
 }
 
-static int pv_efiab_slot_write_uki(struct pv_efi_esp *esp, const char *rev,
-				   const char *new_sha)
+static int pv_efiab_uki_copy(struct pv_efi_esp *esp, const char *src,
+			     const char *dst, const char *src_sha)
 {
-	int src_fd = -1;
-	int tmp_fd = -1;
 	int ret = -1;
-	char *sha = NULL;
+	int tmp_fd = -1;
+	int src_fd = -1;
+
 	char tmp[PATH_MAX] = { 0 };
+	char *src_sha_copy = NULL;
 
-	if (pv_efi_esp_mount(esp, true) != 0)
+	if (pv_efi_esp_mount(esp, true) != 0) {
+		pv_log(WARN,
+		       "couldn't mount ESP, error copying from "
+		       "%s to %s: %s",
+		       src, dst, strerror(errno));
 		return -1;
+	}
 
-	char src[PATH_MAX] = { 0 };
-	pv_paths_storage_trail_pv_file(src, PATH_MAX, rev, PV_EFIAB_UKI_NAME);
+	if (!src_sha)
+		src_sha_copy = pv_storage_calculate_sha256sum(src);
+	else
+		src_sha_copy = strdup(src_sha);
 
-	char dir[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(dir, sizeof(dir), "%s/EFI/pantavisor", esp->mount);
+	if (!src_sha_copy) {
+		pv_log(WARN, "couldn't copy %s to %s: sha is NULL", src, dst);
+		goto out;
+	}
 
-	pv_fs_mkdir_p(dir, 0755);
-
-	char dst[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(dst, sizeof(dst), "%s/pv.efi", dir);
-
-	// check if the inactive esp has already the same UKI
-	if (pv_efiab_uki_equals(dst, src, new_sha)) {
-		pv_log(INFO, "slot %c already has this UKI, skipping copy",
-		       pv_efi_slot_to_char(esp->slot));
+	if (!pv_fs_path_exist(dst)) {
+		char dst_dname[PATH_MAX] = { 0 };
+		pv_fs_dirname(dst, dst_dname);
+		pv_fs_mkdir_p(dst_dname, 0755);
+	} else if (pv_efiab_uki_equals(dst, src, src_sha_copy)) {
+		pv_log(INFO, "%s and %s are the same UKI, skipping copy", src,
+		       dst);
 		ret = 0;
 		goto out;
 	}
 
 	tmp_fd = pv_fs_file_tmp(dst, tmp);
 	if (tmp_fd < 0) {
-		pv_log(DEBUG, "couldn't create temp file");
+		pv_log(DEBUG, "couldn't create temp file: %s", strerror(errno));
 		goto out;
 	}
 
 	src_fd = open(src, O_RDONLY | O_CLOEXEC);
 	if (src_fd < 0) {
-		pv_log(DEBUG, "couldn't open source UKI");
+		pv_log(DEBUG, "couldn't open src UKI: %s", strerror(errno));
 		goto out;
 	}
 
 	struct stat st = { 0 };
 	if (fstat(src_fd, &st) != 0) {
-		pv_log(DEBUG, "couldn't stat source file");
+		pv_log(DEBUG, "couldn't stat the source file: %s",
+		       strerror(errno));
 		goto out;
 	}
 
 	ssize_t size = pv_fs_file_copy_fd(src_fd, tmp_fd, false);
 	if (size != st.st_size || fsync(tmp_fd)) {
-		pv_log(DEBUG, "couldn't write new UKI at %s: %s", dst,
+		pv_log(DEBUG, "couldn't copy new UKI at %s: %s", dst,
 		       strerror(errno));
 		goto out;
 	}
 
-	sha = pv_storage_calculate_sha256sum(tmp);
-	if (!sha || !new_sha || strcmp(sha, new_sha)) {
+	char *sha = pv_storage_calculate_sha256sum(tmp);
+	bool ok = sha && !strcmp(sha, src_sha_copy);
+	free(sha);
+
+	if (!ok) {
 		pv_log(DEBUG, "error copying new UKI sha256 mismatch");
 		goto out;
 	}
@@ -271,19 +301,33 @@ static int pv_efiab_slot_write_uki(struct pv_efi_esp *esp, const char *rev,
 	ret = 0;
 
 out:
+	free(src_sha_copy);
+
 	if (src_fd >= 0)
 		close(src_fd);
+
 	if (tmp_fd >= 0)
 		close(tmp_fd);
 
 	if (ret != 0 && tmp[0])
 		pv_fs_path_remove(tmp, false);
 
-	free(sha);
-
 	pv_efi_esp_umount(esp);
 
 	return ret;
+}
+
+static int pv_efiab_slot_write_uki(struct pv_efi_esp *esp, const char *rev,
+				   const char *src_sha)
+{
+	char src[PATH_MAX] = { 0 };
+	pv_paths_storage_trail_pv_file(src, PATH_MAX, rev, PV_EFIAB_UKI_NAME);
+
+	char dst[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(dst, sizeof(dst), "%s/EFI/pantavisor/pv.efi",
+			esp->mount);
+
+	return pv_efiab_uki_copy(esp, src, dst, src_sha);
 }
 
 int pv_efiab_install_update(char *rev)
@@ -457,9 +501,24 @@ int pv_efiab_commit_update()
 			pv_log(DEBUG, "couldn't remove BootNext");
 	}
 
-	// move the committed marker to the active ESP
-	if (ret == 0)
-		pv_efiab_move_marker();
+	if (ret != 0)
+		return ret;
+
+	pv_efiab_move_marker();
+
+	char src[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(src, sizeof(src), "%s/EFI/pantavisor/pv.efi",
+			efiab.active->mount);
+
+	char dst[PATH_MAX] = { 0 };
+	SNPRINTF_WTRUNC(dst, sizeof(dst), "%s/EFI/BOOT/%s", efiab.active->mount,
+			PV_EFIAB_FALLBACK_NAME);
+
+	if (pv_efiab_uki_copy(efiab.active, src, dst, NULL) != 0) {
+		pv_log(WARN,
+		       "couldn't update the removable-media path for slot %c",
+		       pv_efi_slot_to_char(efiab.active->slot));
+	}
 
 	return ret;
 }
