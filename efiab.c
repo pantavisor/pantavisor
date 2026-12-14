@@ -32,8 +32,15 @@
 #include "state.h"
 #include "objects.h"
 #include "paths.h"
+#include "pantavisor.h"
+#include "signature.h"
+#include "utils/json.h"
+#include "update/update.h"
+#include "update/update_progress.h"
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -50,7 +57,10 @@
 #include "log.h"
 
 #define PV_EFIAB_UKI_NAME "pantavisor.efi"
-#define PV_EFIAB_COMMITTED_NAME "pv_committed"
+#define PV_EFIAB_PATH "\\EFI\\pantavisor\\pv.efi"
+// word on the kernel command line of the rescue image
+#define PV_EFIAB_RESCUE_WORD "pv_efiab_rescue"
+#define PV_EFIAB_FACTORY_REV "0"
 
 #if defined(__x86_64__)
 #define PV_EFIAB_FALLBACK_NAME "BOOTX64.EFI"
@@ -80,14 +90,17 @@ struct pv_efiab {
 
 static struct pv_efiab efiab = { 0 };
 
-static int pv_efiab_check_boot_var(struct pv_efi_esp *esp)
+static int pv_efiab_ensure_boot_var(struct pv_efi_esp *esp, const char *desc,
+				    const char *path, uint16_t *out)
 {
 	uint8_t boot[PV_EFI_BOOT_SZ] = { 0 };
 
-	pv_efi_boot_var_init(esp, boot);
+	size_t len = pv_efi_boot_var_init(esp, desc, path, boot);
+	if (!len)
+		return -1;
 
 	uint16_t num = 0;
-	bool exist = pv_efi_boot_var_exists(boot, &num);
+	bool exist = pv_efi_boot_var_exists(boot, len, &num);
 
 	if (!exist && num < 1)
 		return -1;
@@ -101,17 +114,34 @@ static int pv_efiab_check_boot_var(struct pv_efi_esp *esp)
 
 	pv_log(DEBUG,
 	       "Boot#### for esp_%c (%s) not found, "
-	       "will be created as %s ",
-	       pv_efi_slot_to_char(esp->slot), esp->name, var);
+	       "will be created as %s (%s)",
+	       pv_efi_slot_to_char(esp->slot), esp->name, var, desc);
 
-	if (pv_efi_var_write(var, PV_EFI_NS, boot, sizeof(boot)) < 0) {
+	if (pv_efi_var_write(var, PV_EFI_NS, boot, len) < 0) {
 		pv_log(ERROR, "couldn't write Boot#### variable");
 		return -1;
 	}
 out:
-	esp->bootvar = num;
+	*out = num;
 
 	return 0;
+}
+
+// each slot has its own entry and one for its rescue image
+static int pv_efiab_check_boot_var(struct pv_efi_esp *esp)
+{
+	char desc[32] = { 0 };
+	char slot = pv_efi_slot_to_char(esp->slot);
+
+	SNPRINTF_WTRUNC(desc, sizeof(desc), "Pantavisor %c", slot);
+	if (pv_efiab_ensure_boot_var(esp, desc, PV_EFIAB_PATH, &esp->bootvar) !=
+	    0)
+		return -1;
+
+	SNPRINTF_WTRUNC(desc, sizeof(desc), "Pantavisor rescue %c", slot);
+	return pv_efiab_ensure_boot_var(esp, desc,
+					"\\EFI\\BOOT\\" PV_EFIAB_FALLBACK_NAME,
+					&esp->rescue_bootvar);
 }
 
 void pv_efiab_free()
@@ -330,6 +360,16 @@ static int pv_efiab_slot_write_uki(struct pv_efi_esp *esp, const char *rev,
 	return pv_efiab_uki_copy(esp, src, dst, src_sha);
 }
 
+// write the UKI and the revision of a slot
+static int pv_efiab_install(struct pv_efi_esp *target, const char *rev,
+			    const char *sha)
+{
+	if (pv_efiab_slot_write_uki(target, rev, sha) != 0)
+		return -1;
+
+	return pv_efi_esp_write_rev(target, rev);
+}
+
 int pv_efiab_install_update(char *rev)
 {
 	if (efiab.degraded) {
@@ -351,10 +391,7 @@ int pv_efiab_install_update(char *rev)
 	    !strcmp(efiab.inactive->rev, done))
 		target = efiab.active;
 
-	if (pv_efiab_slot_write_uki(target, rev, new) != 0)
-		return -1;
-
-	if (pv_efi_esp_write_rev(target, rev) != 0)
+	if (pv_efiab_install(target, rev, new) != 0)
 		return -1;
 
 	uint16_t boot = htole16(target->bootvar);
@@ -365,82 +402,59 @@ int pv_efiab_install_update(char *rev)
 	return 0;
 }
 
-// create the new BootOrder with only our Boot####
-static int pv_efiab_bootorder_repair()
+// our four Boot#### entries: both slots and both rescue images
+static bool pv_efiab_is_ours(uint16_t num)
 {
-	uint16_t order[] = {
-		htole16(efiab.active->bootvar),
-		htole16(efiab.inactive->bootvar),
-	};
-
-	ssize_t total =
-		pv_efi_var_write("BootOrder", PV_EFI_NS, order, sizeof(order));
-
-	return total > 0 ? 0 : -1;
+	return num == efiab.esp_a.bootvar || num == efiab.esp_b.bootvar ||
+	       num == efiab.esp_a.rescue_bootvar ||
+	       num == efiab.esp_b.rescue_bootvar;
 }
 
-// 1. check the two first entries are our Boot####'s and they are in the right order
-// 2. check the others Boot####'s are different than our Boot####'s
-static bool pv_efiab_bootorder_ok(const uint8_t *data, ssize_t len)
+// committed slot first, the rescue images only after both slots
+static void pv_efiab_order_normal(uint16_t order[4])
 {
-	uint16_t first = 0;
-	uint16_t second = 0;
-
-	if (len < PV_EFI_VAR_HEADER_MAX + 4 ||
-	    (len - PV_EFI_VAR_HEADER_MAX) % 2)
-		return false;
-
-	off_t off = PV_EFI_VAR_HEADER_MAX;
-	memcpy(&first, &data[off], sizeof(first));
-	first = le16toh(first);
-
-	off += sizeof(first);
-	memcpy(&second, &data[off], sizeof(second));
-	second = le16toh(second);
-
-	if (first != efiab.active->bootvar || second != efiab.inactive->bootvar)
-		return false;
-
-	off += sizeof(second);
-
-	uint16_t active = efiab.active->bootvar;
-	uint16_t inactive = efiab.inactive->bootvar;
-	uint16_t cur_b = 0;
-	for (off_t i = off; i < (off_t)len; i += sizeof(cur_b)) {
-		memcpy(&cur_b, &data[i], sizeof(cur_b));
-
-		cur_b = le16toh(cur_b);
-		if (cur_b == active || cur_b == inactive)
-			return false;
-	}
-
-	return true;
+	order[0] = efiab.active->bootvar;
+	order[1] = efiab.inactive->bootvar;
+	order[2] = efiab.esp_a.rescue_bootvar;
+	order[3] = efiab.esp_b.rescue_bootvar;
 }
 
-static int pv_efiab_bootorder_update(const uint8_t *data, ssize_t len)
+// the rescue images go first, so a failed try lands in rescue
+static void pv_efiab_order_rescue(uint16_t order[4])
 {
-	// len - header + 2 esp Boot####
-	uint8_t *order =
-		calloc(len - PV_EFI_VAR_HEADER_MAX + 4, sizeof(*order));
+	order[0] = efiab.esp_a.rescue_bootvar;
+	order[1] = efiab.esp_b.rescue_bootvar;
+	order[2] = efiab.esp_a.bootvar;
+	order[3] = efiab.esp_b.bootvar;
+}
+
+// write the 4 given entries first, then the BootOrder in data (with header)
+// without our entries. data can be NULL.
+static int pv_efiab_bootorder_write(const uint16_t first[4],
+				    const uint8_t *data, ssize_t len)
+{
+	size_t extra = data && len > PV_EFI_VAR_HEADER_MAX ?
+			       len - PV_EFI_VAR_HEADER_MAX :
+			       0;
+	uint8_t *order = calloc(4 * sizeof(uint16_t) + extra, sizeof(*order));
 	if (!order)
 		return -1;
 
-	uint16_t active = htole16(efiab.active->bootvar);
-	uint16_t inactive = htole16(efiab.inactive->bootvar);
-
 	uint8_t *ptr = order;
-	ptr = mempcpy(ptr, &active, sizeof(active));
-	ptr = mempcpy(ptr, &inactive, sizeof(inactive));
+	for (int i = 0; i < 4; i++) {
+		uint16_t le = htole16(first[i]);
+		ptr = mempcpy(ptr, &le, sizeof(le));
+	}
 
-	uint16_t cur_b = 0;
-	for (ssize_t i = PV_EFI_VAR_HEADER_MAX; i + 1 < len;
-	     i += sizeof(cur_b)) {
-		memcpy(&cur_b, &data[i], sizeof(cur_b));
+	for (ssize_t i = PV_EFI_VAR_HEADER_MAX; data && i + 1 < len;
+	     i += sizeof(uint16_t)) {
+		uint16_t cur = 0;
+		memcpy(&cur, &data[i], sizeof(cur));
 
-		if (cur_b == active || cur_b == inactive)
+		if (pv_efiab_is_ours(le16toh(cur)))
 			continue;
 
-		ptr = mempcpy(ptr, &cur_b, sizeof(cur_b));
+		ptr = mempcpy(ptr, &cur, sizeof(cur));
 	}
 
 	ssize_t ret =
@@ -451,44 +465,114 @@ static int pv_efiab_bootorder_update(const uint8_t *data, ssize_t len)
 	return ret < 0 ? -1 : 0;
 }
 
+// 1. check the four first entries are our Boot####'s and they are in the right order
+// 2. check the others Boot####'s are different than our Boot####'s
+static bool pv_efiab_bootorder_ok(const uint8_t *data, ssize_t len)
+{
+	uint16_t want[4];
+
+	if (len < PV_EFI_VAR_HEADER_MAX + 8 ||
+	    (len - PV_EFI_VAR_HEADER_MAX) % 2)
+		return false;
+
+	pv_efiab_order_normal(want);
+
+	off_t off = PV_EFI_VAR_HEADER_MAX;
+	for (int i = 0; i < 4; i++, off += sizeof(uint16_t)) {
+		uint16_t cur = 0;
+		memcpy(&cur, &data[off], sizeof(cur));
+
+		if (le16toh(cur) != want[i])
+			return false;
+	}
+
+	for (; off + 1 < len; off += sizeof(uint16_t)) {
+		uint16_t cur = 0;
+		memcpy(&cur, &data[off], sizeof(cur));
+
+		if (pv_efiab_is_ours(le16toh(cur)))
+			return false;
+	}
+
+	return true;
+}
+
 static int pv_efiab_bootorder_sync(void)
 {
+	uint16_t order[4];
 	ssize_t len = 0;
 	uint8_t *data = pv_efi_var_read("BootOrder", PV_EFI_NS, &len);
+
+	pv_efiab_order_normal(order);
 
 	if (!data) {
 		if (errno != ENOENT && errno != EIO)
 			return -1;
 
-		return pv_efiab_bootorder_repair();
+		return pv_efiab_bootorder_write(order, NULL, 0);
 	}
 
-	int ret = -1;
+	int ret = 0;
 
-	if (pv_efiab_bootorder_ok(data, len))
-		ret = 0;
-	else
-		ret = pv_efiab_bootorder_update(data, len);
+	if (!pv_efiab_bootorder_ok(data, len))
+		ret = pv_efiab_bootorder_write(order, data, len);
 
 	free(data);
 
 	return ret;
 }
 
-static void pv_efiab_move_marker(void)
+// the rescue order, used only by the rescue image
+static int pv_efiab_bootorder_rescue(void)
 {
-	// a power cut in between leaves no marker, never two.
-	if (pv_efi_esp_file_remove(efiab.inactive, PV_EFIAB_COMMITTED_NAME) !=
-	    0)
-		goto err;
-	if (pv_efi_esp_file_save(efiab.active, PV_EFIAB_COMMITTED_NAME, "") !=
-	    0)
-		goto err;
+	uint16_t order[4];
+	ssize_t len = 0;
+	uint8_t *data = pv_efi_var_read("BootOrder", PV_EFI_NS, &len);
 
-	return;
-err:
-	pv_log(WARN, "couldn't move the committed marker to slot %c",
-	       pv_efi_slot_to_char(efiab.active->slot));
+	pv_efiab_order_rescue(order);
+
+	int ret = pv_efiab_bootorder_write(order, data, data ? len : 0);
+
+	free(data);
+
+	return ret;
+}
+
+// the files under /storage/boot are written whole, via tmp + rename
+static void pv_efiab_boot_file_path(char *path, size_t size, const char *name)
+{
+	char dir[PATH_MAX] = { 0 };
+
+	pv_paths_storage_boot_file(dir, sizeof(dir), "");
+	pv_fs_mkdir_p(dir, 0755);
+
+	pv_paths_storage_boot_file(path, size, name);
+}
+
+static int pv_efiab_boot_file_save(const char *name, const char *data)
+{
+	char path[PATH_MAX] = { 0 };
+
+	pv_efiab_boot_file_path(path, sizeof(path), name);
+
+	return pv_fs_file_save(path, data, 0644) < 0 ? -1 : 0;
+}
+
+// the rescue record is only kept while a rescue attempt is open
+static int pv_efiab_rescue_record_clear(void)
+{
+	char path[PATH_MAX] = { 0 };
+
+	pv_paths_storage_boot_file(path, sizeof(path), EFIABRESCUETXT_FNAME);
+	if (!pv_fs_path_exist(path))
+		return 0;
+
+	if (pv_fs_path_remove(path, false) != 0)
+		return -1;
+
+	pv_fs_path_sync(path);
+
+	return 0;
 }
 
 int pv_efiab_commit_update()
@@ -504,21 +588,22 @@ int pv_efiab_commit_update()
 	if (ret != 0)
 		return ret;
 
-	pv_efiab_move_marker();
+	// the recovery path of a commit that didn't finish never wrote this
+	pv_storage_set_rev_done(efiab.active->rev);
 
-	char src[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(src, sizeof(src), "%s/EFI/pantavisor/pv.efi",
-			efiab.active->mount);
+	// rescue record first: a power cut in between leaves no record and an
+	// older efiab.txt, both harmless
+	if (pv_efiab_rescue_record_clear() != 0)
+		pv_log(WARN, "couldn't remove the rescue record: %s",
+		       strerror(errno));
 
-	char dst[PATH_MAX] = { 0 };
-	SNPRINTF_WTRUNC(dst, sizeof(dst), "%s/EFI/BOOT/%s", efiab.active->mount,
-			PV_EFIAB_FALLBACK_NAME);
+	char data[sizeof(efiab.active->rev) + 2] = { 0 };
+	SNPRINTF_WTRUNC(data, sizeof(data), "%s\n", efiab.active->rev);
+	if (pv_efiab_boot_file_save(EFIABTXT_FNAME, data) != 0)
+		pv_log(WARN, "couldn't save the committed revision: %s",
+		       strerror(errno));
 
-	if (pv_efiab_uki_copy(efiab.active, src, dst, NULL) != 0) {
-		pv_log(WARN,
-		       "couldn't update the removable-media path for slot %c",
-		       pv_efi_slot_to_char(efiab.active->slot));
-	}
+	sync();
 
 	return ret;
 }
@@ -564,6 +649,519 @@ static int pv_efiab_switch_committed_esp(struct pv_efi_esp *new_committed,
 	return 0;
 }
 
+// the log system is not up yet when rescue runs, so also print to the console
+#define PV_EFIAB_RESCUE_LOG(level, fmt, ...)                                   \
+	do {                                                                   \
+		pv_log(level, fmt, ##__VA_ARGS__);                             \
+		fprintf(stderr, "efiab: rescue: " fmt "\n", ##__VA_ARGS__);    \
+	} while (0)
+
+struct pv_efiab_rescue {
+	char *trying;
+	char **failed;
+	size_t nfailed;
+};
+
+static bool pv_efiab_rescue_has_failed(const struct pv_efiab_rescue *r,
+				       const char *rev)
+{
+	for (size_t i = 0; i < r->nfailed; i++) {
+		if (!strcmp(r->failed[i], rev))
+			return true;
+	}
+
+	return false;
+}
+
+static void pv_efiab_rescue_fail(struct pv_efiab_rescue *r, const char *rev)
+{
+	if (pv_efiab_rescue_has_failed(r, rev))
+		return;
+
+	char **list = realloc(r->failed, (r->nfailed + 1) * sizeof(*list));
+	if (!list)
+		return;
+
+	r->failed = list;
+
+	list[r->nfailed] = strdup(rev);
+	if (!list[r->nfailed])
+		return;
+
+	r->nfailed++;
+}
+
+static void pv_efiab_rescue_load(struct pv_efiab_rescue *r)
+{
+	char path[PATH_MAX] = { 0 };
+
+	pv_paths_storage_boot_file(path, sizeof(path), EFIABRESCUETXT_FNAME);
+
+	char *data = pv_fs_file_load(path, 0);
+	if (!data)
+		return;
+
+	char *save = NULL;
+	for (char *line = strtok_r(data, "\n", &save); line;
+	     line = strtok_r(NULL, "\n", &save)) {
+		line[strcspn(line, "\r")] = '\0';
+
+		char *val = strchr(line, '=');
+		if (!val || !val[1])
+			continue;
+		*val++ = '\0';
+
+		if (!strcmp(line, "try")) {
+			free(r->trying);
+			r->trying = strdup(val);
+		} else if (!strcmp(line, "failed")) {
+			pv_efiab_rescue_fail(r, val);
+		}
+	}
+
+	free(data);
+}
+
+static int pv_efiab_rescue_save(const struct pv_efiab_rescue *r,
+				const char *trying)
+{
+	size_t sz = 1;
+
+	if (trying)
+		sz += strlen(trying) + 6;
+	for (size_t i = 0; i < r->nfailed; i++)
+		sz += strlen(r->failed[i]) + 9;
+
+	char *buf = calloc(sz, sizeof(*buf));
+	if (!buf)
+		return -1;
+
+	char *end = buf + sz;
+	char *p = buf;
+	if (trying)
+		p += snprintf(p, end - p, "try=%s\n", trying);
+	for (size_t i = 0; i < r->nfailed; i++)
+		p += snprintf(p, end - p, "failed=%s\n", r->failed[i]);
+
+	int ret = pv_efiab_boot_file_save(EFIABRESCUETXT_FNAME, buf);
+
+	free(buf);
+
+	return ret;
+}
+
+// the committed revision from efiab.txt, NULL if there is none
+static char *pv_efiab_read_committed(void)
+{
+	char path[PATH_MAX] = { 0 };
+
+	pv_paths_storage_boot_file(path, sizeof(path), EFIABTXT_FNAME);
+
+	char *rev = pv_fs_file_load(path, 0);
+	if (!rev)
+		return NULL;
+
+	rev[strcspn(rev, "\r\n \t")] = '\0';
+	if (!*rev) {
+		free(rev);
+		return NULL;
+	}
+
+	return rev;
+}
+
+// nothing left to boot: say so on the console and never return, never reboot
+static void __attribute__((noreturn))
+pv_efiab_rescue_stop(const struct pv_efiab_rescue *r)
+{
+	char list[1024] = { 0 };
+	size_t used = 0;
+
+	for (size_t i = 0; i < r->nfailed && used + 1 < sizeof(list); i++) {
+		int n = snprintf(list + used, sizeof(list) - used, "%s%s",
+				 i ? " " : "", r->failed[i]);
+		if (n < 0)
+			break;
+		used += n;
+	}
+
+	if (!list[0])
+		snprintf(list, sizeof(list), "none");
+
+	pv_log(ERROR, "no revision left to boot (failed: %s)", list);
+	fprintf(stderr,
+		"efiab: rescue: no revision left to boot (failed: %s); this device needs to be reflashed\n",
+		list);
+
+	for (;;)
+		pause();
+}
+
+static bool pv_efiab_is_rescue(void)
+{
+	struct pantavisor *pv = pv_get_instance();
+	size_t n = strlen(PV_EFIAB_RESCUE_WORD);
+
+	if (!pv || !pv->cmdline)
+		return false;
+
+	for (const char *p = pv->cmdline; (p = strstr(p, PV_EFIAB_RESCUE_WORD));
+	     p += n) {
+		bool start = p == pv->cmdline || isspace((unsigned char)p[-1]);
+		bool end = !p[n] || isspace((unsigned char)p[n]);
+
+		if (start && end)
+			return true;
+	}
+
+	return false;
+}
+
+static bool pv_efiab_rescue_skip(const char *rev, void *ctx)
+{
+	return pv_efiab_rescue_has_failed(ctx, rev);
+}
+
+// the committed revision, then the newest committed one, then the factory one
+static char *pv_efiab_rescue_next(const struct pv_efiab_rescue *r,
+				  const char *committed)
+{
+	if (committed && !pv_efiab_rescue_has_failed(r, committed))
+		return strdup(committed);
+
+	char *rev =
+		pv_storage_get_latest_done_rev(pv_efiab_rescue_skip, (void *)r);
+	if (rev)
+		return rev;
+
+	if (!committed && !pv_efiab_rescue_has_failed(r, PV_EFIAB_FACTORY_REV))
+		return strdup(PV_EFIAB_FACTORY_REV);
+
+	return NULL;
+}
+
+// a readable slot that already holds the factory revision and its UKI
+static struct pv_efi_esp *pv_efiab_rescue_factory_slot(void)
+{
+	struct pv_efi_esp *slots[] = { efiab.active,
+				       efiab.degraded ? NULL : efiab.inactive };
+
+	for (size_t i = 0; i < 2; i++) {
+		if (slots[i] && !strcmp(slots[i]->rev, PV_EFIAB_FACTORY_REV) &&
+		    pv_efi_esp_file_exists(slots[i], "EFI/pantavisor/pv.efi"))
+			return slots[i];
+	}
+
+	return NULL;
+}
+
+// UKI hash read straight from the state JSON: the full parser is not safe
+// before pantavisor's init (it registers network pools with IPAM)
+static char *pv_efiab_rescue_uki_sha(const char *json)
+{
+	jsmntok_t *tokv = NULL, *run_tokv = NULL;
+	int tokc, run_tokc;
+	char *run = NULL, *uki = NULL, *sha = NULL;
+	char key[PATH_MAX];
+
+	if (jsmnutil_parse_json(json, &tokv, &tokc) < 0)
+		goto out;
+
+	run = pv_json_get_value_toplevel(json, "bsp/run.json", tokv, tokc);
+	if (!run || jsmnutil_parse_json(run, &run_tokv, &run_tokc) < 0)
+		goto out;
+
+	uki = pv_json_get_value_toplevel(run, "uki", run_tokv, run_tokc);
+	if (!uki)
+		goto out;
+
+	snprintf(key, sizeof(key), "bsp/%s", uki);
+	sha = pv_json_get_value_toplevel(json, key, tokv, tokc);
+out:
+	free(tokv);
+	free(run_tokv);
+	free(run);
+	free(uki);
+
+	return sha;
+}
+
+// 0 if the revision can be booted. On success sha is a copy of the UKI hash,
+// or NULL with slot set when the UKI is already on that slot.
+static int pv_efiab_rescue_check(const char *rev, char **sha,
+				 struct pv_efi_esp **slot)
+{
+	bool factory = !strcmp(rev, PV_EFIAB_FACTORY_REV);
+	char uki[PATH_MAX] = { 0 };
+	int ret = -1;
+
+	*sha = NULL;
+	*slot = NULL;
+
+	if (!factory && !pv_storage_is_rev_done(rev)) {
+		PV_EFIAB_RESCUE_LOG(WARN, "revision %s was never committed",
+				    rev);
+		return -1;
+	}
+
+	pv_paths_storage_trail_pv_file(uki, sizeof(uki), rev,
+				       PV_EFIAB_UKI_NAME);
+	if (!pv_fs_path_exist(uki)) {
+		if (factory) {
+			*slot = pv_efiab_rescue_factory_slot();
+			if (*slot)
+				return 0;
+		}
+		PV_EFIAB_RESCUE_LOG(WARN, "revision %s has no %s", rev,
+				    PV_EFIAB_UKI_NAME);
+		return -1;
+	}
+
+	char *json = pv_storage_get_state_json(rev);
+	char *want = NULL;
+	char *uki_sha = NULL;
+
+	if (!json) {
+		PV_EFIAB_RESCUE_LOG(WARN, "revision %s has no state json", rev);
+		goto out;
+	}
+
+	sign_state_res_t sres = pv_signature_verify(json);
+	if (sres != SIGN_STATE_OK) {
+		PV_EFIAB_RESCUE_LOG(WARN, "revision %s: %s", rev,
+				    pv_signature_sign_state_str(sres));
+		goto out;
+	}
+
+	want = pv_efiab_rescue_uki_sha(json);
+	if (!want) {
+		PV_EFIAB_RESCUE_LOG(WARN, "revision %s: state has no UKI hash",
+				    rev);
+		goto out;
+	}
+
+	uki_sha = pv_storage_calculate_sha256sum(uki);
+	if (!uki_sha || strcmp(uki_sha, want)) {
+		PV_EFIAB_RESCUE_LOG(WARN,
+				    "revision %s: %s does not match the state",
+				    rev, PV_EFIAB_UKI_NAME);
+		goto out;
+	}
+
+	*sha = uki_sha;
+	uki_sha = NULL;
+	ret = 0;
+out:
+	free(uki_sha);
+	free(want);
+	free(json);
+
+	return ret;
+}
+
+// a slot already holding the revision, else one that is not the committed one
+static struct pv_efi_esp *pv_efiab_rescue_target(const char *rev,
+						 const char *committed)
+{
+	struct pv_efi_esp *slots[] = { efiab.active,
+				       efiab.degraded ? NULL : efiab.inactive };
+
+	for (size_t i = 0; i < 2; i++) {
+		if (slots[i] && !strcmp(slots[i]->rev, rev))
+			return slots[i];
+	}
+
+	for (size_t i = 0; i < 2; i++) {
+		if (slots[i] &&
+		    (!committed || strcmp(slots[i]->rev, committed)))
+			return slots[i];
+	}
+
+	// an unreadable inactive slot is no target
+	return efiab.degraded ? NULL : efiab.inactive;
+}
+
+// a committed revision has DONE as progress, which would make the update
+// code skip its test and commit
+static int pv_efiab_rescue_set_progress(const char *rev)
+{
+	struct pv_update_progress p = { 0 };
+
+	pv_update_progress_init(&p, rev, pv_storage_set_rev_progress);
+	pv_update_progress_set(&p, PV_UPDATE_PROGRESS_STATUS_INPROGRESS,
+			       PV_UPDATE_PROGRESS_MSG_REBOOT);
+
+	free(p.msg);
+	free(p.logs);
+	free(p.logged_msg);
+
+	char *saved = pv_storage_get_rev_progress(rev);
+	int ret = saved && strstr(saved, "INPROGRESS") ? 0 : -1;
+
+	free(saved);
+
+	return ret;
+}
+
+// set up the next boot and reboot. Only returns on failure.
+// BootOrder goes first: a power cut before BootNext lands in rescue again,
+// never in a normal boot with half-written variables.
+static int pv_efiab_rescue_boot(const struct pv_efiab_rescue *r,
+				const char *rev, struct pv_efi_esp *target)
+{
+	uint16_t boot = htole16(target->bootvar);
+
+	if (pv_efiab_bootorder_rescue() != 0) {
+		PV_EFIAB_RESCUE_LOG(ERROR, "couldn't set BootOrder");
+		return -1;
+	}
+
+	if (strcmp(rev, PV_EFIAB_FACTORY_REV)) {
+		if (pv_efiab_rescue_set_progress(rev) != 0) {
+			PV_EFIAB_RESCUE_LOG(
+				ERROR,
+				"couldn't save the progress of revision %s",
+				rev);
+			return -1;
+		}
+		if (pv_efi_var_write("pv_try", PV_NS, rev, strlen(rev)) < 0) {
+			PV_EFIAB_RESCUE_LOG(ERROR, "couldn't set pv_try: %s",
+					    strerror(errno));
+			return -1;
+		}
+	} else {
+		// pantavisor never rolls back from the factory revision, so it
+		// is not tried
+		if (pv_efi_var_write("pv_rev", PV_NS, rev, strlen(rev)) < 0 ||
+		    pv_efi_var_unset("pv_try", PV_NS) != 0) {
+			PV_EFIAB_RESCUE_LOG(ERROR, "couldn't set pv_rev: %s",
+					    strerror(errno));
+			return -1;
+		}
+	}
+
+	if (pv_efi_var_write("BootNext", PV_EFI_NS, &boot, sizeof(boot)) < 0) {
+		PV_EFIAB_RESCUE_LOG(ERROR, "couldn't set BootNext: %s",
+				    strerror(errno));
+		return -1;
+	}
+
+	// without this record a failed revision would be tried again for ever
+	if (pv_efiab_rescue_save(r, rev) != 0) {
+		PV_EFIAB_RESCUE_LOG(ERROR, "couldn't save %s: %s",
+				    EFIABRESCUETXT_FNAME, strerror(errno));
+		pv_efi_var_unset("BootNext", PV_EFI_NS);
+		return -1;
+	}
+
+	PV_EFIAB_RESCUE_LOG(INFO, "booting revision %s from slot %c", rev,
+			    pv_efi_slot_to_char(target->slot));
+	sleep(2);
+	sync();
+
+	pv_bootloader_reboot_or_hang();
+
+	return -1;
+}
+
+// the rescue image booted: pick a revision, install it and reboot into it.
+// Never returns.
+static void __attribute__((noreturn)) pv_efiab_rescue(void)
+{
+	struct pv_efiab_rescue r = { 0 };
+
+	PV_EFIAB_RESCUE_LOG(WARN, "rescue image booted from slot %c",
+			    pv_efi_slot_to_char(efiab.active->slot));
+
+	pv_efiab_rescue_load(&r);
+
+	// a commit that lost power after pv_rev was set leaves try= behind,
+	// that revision did boot. Not "0": rescue sets pv_rev=0 itself, and a
+	// factory boot that works clears the record.
+	if (r.trying) {
+		char *nv_rev = pv_efiab_get_env_key("pv_rev");
+		char *nv_try = pv_efiab_get_env_key("pv_try");
+
+		if (nv_rev && !strcmp(nv_rev, r.trying) &&
+		    strcmp(r.trying, PV_EFIAB_FACTORY_REV) &&
+		    (!nv_try || !*nv_try)) {
+			PV_EFIAB_RESCUE_LOG(
+				INFO,
+				"revision %s was committed, booting it again",
+				r.trying);
+			free(r.trying);
+			r.trying = NULL;
+		}
+		free(nv_rev);
+		free(nv_try);
+	}
+
+	if (r.trying) {
+		PV_EFIAB_RESCUE_LOG(
+			WARN, "revision %s did not boot, marking it failed",
+			r.trying);
+		pv_efiab_rescue_fail(&r, r.trying);
+		free(r.trying);
+		r.trying = NULL;
+
+		if (pv_efiab_rescue_save(&r, NULL) != 0) {
+			PV_EFIAB_RESCUE_LOG(ERROR, "couldn't save %s: %s",
+					    EFIABRESCUETXT_FNAME,
+					    strerror(errno));
+			pv_efiab_rescue_stop(&r);
+		}
+	}
+
+	char *committed = pv_efiab_read_committed();
+
+	for (;;) {
+		char *rev = pv_efiab_rescue_next(&r, committed);
+		if (!rev)
+			pv_efiab_rescue_stop(&r);
+
+		PV_EFIAB_RESCUE_LOG(INFO, "checking revision %s", rev);
+
+		char *sha = NULL;
+		struct pv_efi_esp *target = NULL;
+		bool ok = pv_efiab_rescue_check(rev, &sha, &target) == 0;
+
+		if (ok && !target) {
+			target = pv_efiab_rescue_target(rev, committed);
+			if (!target) {
+				PV_EFIAB_RESCUE_LOG(
+					WARN, "no slot to install revision %s",
+					rev);
+				ok = false;
+			} else if (pv_efiab_install(target, rev, sha) != 0) {
+				PV_EFIAB_RESCUE_LOG(
+					WARN,
+					"couldn't install revision %s on slot %c",
+					rev, pv_efi_slot_to_char(target->slot));
+				ok = false;
+			}
+		}
+		free(sha);
+
+		if (ok) {
+			// only returns on failure: stop instead of looping
+			pv_efiab_rescue_boot(&r, rev, target);
+			pv_efiab_rescue_fail(&r, rev);
+			pv_efiab_rescue_save(&r, NULL);
+			pv_efiab_rescue_stop(&r);
+		}
+
+		pv_efiab_rescue_fail(&r, rev);
+		free(rev);
+
+		if (pv_efiab_rescue_save(&r, NULL) != 0) {
+			PV_EFIAB_RESCUE_LOG(ERROR, "couldn't save %s: %s",
+					    EFIABRESCUETXT_FNAME,
+					    strerror(errno));
+			pv_efiab_rescue_stop(&r);
+		}
+	}
+}
+
 int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 			    char **pv_rev_out)
 {
@@ -579,41 +1177,8 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 
 	bool trying = pv_try && *pv_try;
 
-	// no pv_rev EFI variable: factory boot, or the variables were lost
-	// (NVRAM reset) and the firmware booted its fallback, maybe from the
-	// wrong slot. The marker tells which ESP holds the committed revision.
-	char *nv_rev = pv_efiab_get_env_key("pv_rev");
-	bool lost = !nv_rev;
-	free(nv_rev);
-
-	struct pv_efi_esp *good = NULL;
-	if (lost) {
-		if (pv_efi_esp_file_exists(efiab.active,
-					   PV_EFIAB_COMMITTED_NAME))
-			good = efiab.active;
-		else if (pv_efi_esp_file_exists(efiab.inactive,
-						PV_EFIAB_COMMITTED_NAME))
-			good = efiab.inactive;
-	}
-
-	// no marker: factory boot or interrupted commit, keep going below
-	if (good && *good->rev) {
-		pv_log(WARN,
-		       "EFI variables lost, restoring revision %s on slot %c",
-		       good->rev, pv_efi_slot_to_char(good->slot));
-
-		// on failure keep booting what started instead of failing init
-		if (pv_efi_var_write("pv_rev", PV_NS, good->rev,
-				     strlen(good->rev)) < 0) {
-			pv_log(ERROR, "couldn't restore pv_rev");
-		} else if (pv_efiab_switch_committed_esp(
-				   good, "EFI variables lost") == 0) {
-			return pv_efiab_set_rev_out(pv_rev_out, good->rev);
-		} else {
-			pv_log(ERROR, "couldn't restore slot %c",
-			       pv_efi_slot_to_char(good->slot));
-		}
-	}
+	if (pv_efiab_is_rescue())
+		pv_efiab_rescue();
 
 	pv_log(DEBUG,
 	       "validate: slot = %c slot_rev = %s "
@@ -663,10 +1228,29 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 	if (strcmp(slot_rev, pv_done)) {
 		pv_log(WARN, "slot %c rev %s != committed %s, using slot rev",
 		       slot, slot_rev, pv_done);
-	} else if (pv_efiab_bootorder_sync() != 0) {
-		pv_log(WARN,
-		       "couldn't set BootOrder, slot %c may not boot first",
-		       slot);
+	} else {
+		if (pv_efiab_bootorder_sync() != 0)
+			pv_log(WARN,
+			       "couldn't set BootOrder, slot %c may not boot first",
+			       slot);
+
+		// a factory boot started by rescue ends here
+		if (pv_efiab_rescue_record_clear() != 0)
+			pv_log(WARN, "couldn't remove the rescue record: %s",
+			       strerror(errno));
+
+		// keep efiab.txt right after a factory boot or a cut commit
+		char *saved = pv_efiab_read_committed();
+		if (!saved || strcmp(saved, slot_rev)) {
+			char data[sizeof(efiab.active->rev) + 2] = { 0 };
+
+			SNPRINTF_WTRUNC(data, sizeof(data), "%s\n", slot_rev);
+			if (pv_efiab_boot_file_save(EFIABTXT_FNAME, data) != 0)
+				pv_log(WARN,
+				       "couldn't save the committed revision: %s",
+				       strerror(errno));
+		}
+		free(saved);
 	}
 
 	return pv_efiab_set_rev_out(pv_rev_out, slot_rev);

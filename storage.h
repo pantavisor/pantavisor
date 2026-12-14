@@ -59,6 +59,10 @@ char *pv_storage_get_devmode_base(const char *rev);
 // true if going from one revision to the other enters, leaves or switches devmode
 bool pv_storage_is_devmode_change(const char *from, const char *to);
 char *pv_storage_get_revisions_string(void);
+// newest committed revision (by mtime of .pv/done) the callback does not skip;
+// caller frees
+char *pv_storage_get_latest_done_rev(bool (*skip)(const char *rev, void *ctx),
+				     void *ctx);
 
 int pv_storage_get_subdir(const char *path, const char *prefix,
 			  struct dl_list *subdirs);
