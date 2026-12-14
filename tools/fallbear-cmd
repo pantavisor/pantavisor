@@ -66,7 +66,7 @@ EOF
 	# accept only absolute paths made of printable characters
 	valid_path() {
 		case "$1" in /*) ;; *) return 1 ;; esac
-		[ -z "$(printf %s "$1" | LC_ALL=C tr -d '[:print:]')" ]
+		case "$1" in *[![:print:]]*) return 1 ;; esac
 	}
 	valid_path "$home" || home=
 	valid_path "$shell" || shell=
