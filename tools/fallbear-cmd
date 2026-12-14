@@ -42,10 +42,12 @@ if [ -n "$plat_tty" ]; then
 	exec lxc-console $lxc_path_opt --name "$plat" -t "$plat_tty"
 fi
 
-# the new nsenter --caps takes uid, gid, groups and caps of the target; older
-# ones only trim the capabilities and stay root
+# the new nsenter --caps takes uid, gid, groups and caps of the target, so it
+# needs -t and refuses to run without it; older ones only trim the
+# capabilities and stay root, with or without -t. The help text can't be used,
+# it is not compiled in everywhere.
 newcreds=
-if nsenter --help 2>&1 | grep -q "Take uid, gid, groups and caps"; then
+if ! nsenter --caps /bin/true &>/dev/null && nsenter -t $$ --caps /bin/true &>/dev/null; then
 	newcreds=1
 fi
 
