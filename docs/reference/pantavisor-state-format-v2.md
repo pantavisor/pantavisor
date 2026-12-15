@@ -77,7 +77,7 @@ Defines the core system boot assets. The boot image is the first of `fit`, `rpia
 | `fdt` | path string | Path to the Flattened Device Tree binary. |
 | `fit` | path string | Path to a FIT image (replaces linux/initrd/fdt). |
 | `rpiab` | path string | Path to a Raspberry Pi boot image. |
-| `uki` | path string | Path to a Unified Kernel Image; read only, and required, by the [`uefi-ab`](../overview/bsp.md#uefi-ab) bootloader type. |
+| `uki` | path string | Path to a Unified Kernel Image built with systemd-stub; read only, and required, by the [`uefi-ab`](../overview/bsp.md#uefi-ab) bootloader type. |
 | `addons` | array of paths | List of CPIO addons to merge into the initrd rootfs. |
 | `initrd_config` | path string | Custom configuration for the initrd process. |
 

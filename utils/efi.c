@@ -271,16 +271,17 @@ static int pv_efi_get_loader_uuid(char uuid[PV_EFI_UUID_MAX])
 		pv_efi_var_read("LoaderDevicePartUUID", PV_LOADER_NS, &len);
 
 	if (!buf || len < 72 + 4) {
-		pv_log(DEBUG,
-		       "only %zd bytes read from LoaderDevicePartUUID: %s", len,
-		       strerror(errno));
+		pv_log(ERROR,
+		       "couldn't read LoaderDevicePartUUID (%zd bytes): %s; "
+		       "is the UKI built with systemd-stub?",
+		       len, strerror(errno));
 		goto out;
 	}
 
 	// +4 to skip the attributes
 	pv_efi_utf16le_to_str(uuid, PV_EFI_UUID_MAX, buf + 4, len - 4);
 	if (!*uuid) {
-		pv_log(DEBUG, "couldn't convert UUID from UTF-16LE to str");
+		pv_log(ERROR, "couldn't convert UUID from UTF-16LE to str");
 		goto out;
 	}
 
