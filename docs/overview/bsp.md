@@ -140,7 +140,7 @@ EFI/pantavisor/pv.efi
 pv_rev
 ```
 
-The partition holding the committed revision is also marked with an empty `pv_committed` file, so Pantavisor can return to it if the EFI variables are lost.
+The partition holding the committed revision is also marked with an empty `pv_committed` file. If the EFI variables are lost, the firmware falls back to the factory UKI, and Pantavisor reboots from it into the marked partition before mounting any module. Factory images rely on the marker name and on the `pv_rev` variable with its namespace GUID, `77b4c26c-05c5-4236-aa90-a264a93883bb`, so these never change.
 
 To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that does not hold the committed revision, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error). If the device boots the other partition while this one holds the committed revision, as after a power cut during the commit, Pantavisor moves the committed partition to the front of `BootOrder` and reboots into it.
 
