@@ -518,7 +518,7 @@ out:
 	err = errno;
 
 	if (ret == -1) {
-		pv_log(DEBUG, "couldn't write %s at slot %c: %s", fname,
+		pv_log(WARN, "couldn't write %s at slot %c: %s", fname,
 		       pv_efi_slot_to_char(esp->slot), strerror(errno));
 	}
 
@@ -539,7 +539,7 @@ int pv_efi_esp_file_remove(struct pv_efi_esp *esp, const char *fname)
 
 	int ret = 0;
 	if (pv_fs_path_remove(path, false) != 0 && errno != ENOENT) {
-		pv_log(DEBUG, "couldn't remove %s (slot %c): %s", path,
+		pv_log(WARN, "couldn't remove %s (slot %c): %s", path,
 		       pv_efi_slot_to_char(esp->slot), strerror(errno));
 		ret = -1;
 	}
@@ -673,7 +673,7 @@ int pv_efi_esp_mount(struct pv_efi_esp *esp, bool write)
 
 	int ret = mount(esp->dev, esp->mount, "vfat", flags, NULL);
 	if (ret != 0)
-		pv_log(DEBUG,
+		pv_log(WARN,
 		       "mount failed, couldn't mount slot %c (%s) on %s: %s",
 		       pv_efi_slot_to_char(esp->slot), esp->dev, esp->mount,
 		       strerror(errno));
@@ -686,7 +686,7 @@ int pv_efi_esp_umount(struct pv_efi_esp *esp)
 	int ret = umount(esp->mount);
 
 	if (ret != 0)
-		pv_log(DEBUG, "couldn't umount %s (slot %c): %s", esp->dev,
+		pv_log(WARN, "couldn't umount %s (slot %c): %s", esp->dev,
 		       pv_efi_slot_to_char(esp->slot), strerror(errno));
 	return ret;
 }

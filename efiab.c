@@ -236,37 +236,42 @@ static int pv_efiab_slot_write_uki(struct pv_efi_esp *esp, const char *rev,
 
 	tmp_fd = pv_fs_file_tmp(dst, tmp);
 	if (tmp_fd < 0) {
-		pv_log(DEBUG, "couldn't create temp file");
+		pv_log(ERROR, "couldn't create a temp file for %s: %s", dst,
+		       strerror(errno));
 		goto out;
 	}
 
 	src_fd = open(src, O_RDONLY | O_CLOEXEC);
 	if (src_fd < 0) {
-		pv_log(DEBUG, "couldn't open source UKI");
+		pv_log(ERROR, "couldn't open %s: %s", src, strerror(errno));
 		goto out;
 	}
 
 	struct stat st = { 0 };
 	if (fstat(src_fd, &st) != 0) {
-		pv_log(DEBUG, "couldn't stat source file");
+		pv_log(ERROR, "couldn't stat %s: %s", src, strerror(errno));
 		goto out;
 	}
 
 	ssize_t size = pv_fs_file_copy_fd(src_fd, tmp_fd, false);
 	if (size != st.st_size || fsync(tmp_fd)) {
-		pv_log(DEBUG, "couldn't write new UKI at %s: %s", dst,
+		pv_log(ERROR, "couldn't write new UKI at %s: %s", dst,
 		       strerror(errno));
 		goto out;
 	}
 
 	sha = pv_storage_calculate_sha256sum(tmp);
 	if (!sha || !new_sha || strcmp(sha, new_sha)) {
-		pv_log(DEBUG, "error copying new UKI sha256 mismatch");
+		pv_log(ERROR, "sha256 mismatch after copying %s to %s", src,
+		       dst);
 		goto out;
 	}
 
-	if (pv_fs_path_rename(tmp, dst))
+	if (pv_fs_path_rename(tmp, dst)) {
+		pv_log(ERROR, "couldn't move %s to %s: %s", tmp, dst,
+		       strerror(errno));
 		goto out;
+	}
 
 	ret = 0;
 
