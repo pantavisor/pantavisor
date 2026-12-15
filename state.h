@@ -43,6 +43,7 @@ struct pv_bsp {
 			char *bootimg;
 		} rpiab;
 	} img;
+	char *uki;
 	char *firmware;
 	char *modules;
 	struct dl_list drivers; // pv_driver

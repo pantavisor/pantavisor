@@ -1077,7 +1077,16 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 			goto err;
 	}
 
-	if (s->bsp.img.std.initrd) {
+	if (s->bsp.uki) {
+		pv_paths_storage_trail_pv_file(dst, PATH_MAX, s->rev,
+					       "pantavisor.efi");
+		pv_paths_storage_trail_plat_file(src, PATH_MAX, s->rev, prefix,
+						 s->bsp.uki);
+
+		pv_fs_path_remove(dst, false);
+		if (link(src, dst) < 0)
+			goto err;
+	} else if (s->bsp.img.std.initrd) {
 		// initrd
 		pv_paths_storage_trail_pv_file(dst, PATH_MAX, s->rev,
 					       "pv-initrd.img");
@@ -1136,7 +1145,7 @@ int pv_storage_meta_link_boot(struct pv_state *s)
 			goto err;
 	} else {
 		pv_log(ERROR,
-		       "bsp type not supported. no std,fit or rpiab boot assets found for rev=%s",
+		       "bsp type not supported. no uki,std,fit or rpiab boot assets found for rev=%s",
 		       s->rev);
 		return -1;
 	}
