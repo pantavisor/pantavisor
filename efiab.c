@@ -584,10 +584,30 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 	if (trying) {
 		pv_log(WARN, "rollback: revision %s failed, running %s", pv_try,
 		       pv_done);
-		if (strcmp(slot_rev, pv_done))
-			pv_log(WARN, "slot %c rev %s != committed %s", slot,
-			       slot_rev, pv_done);
-		return pv_efiab_set_rev_out(pv_rev_out, pv_done);
+		if (!strcmp(slot_rev, pv_done))
+			return pv_efiab_set_rev_out(pv_rev_out, pv_done);
+
+		// the booted slot doesn't hold the committed revision: reboot
+		// into the slot that does, or stop rather than run pv_done with
+		// a kernel that doesn't belong to it
+		char other = pv_efi_slot_to_char(efiab.inactive->slot);
+		if (!strcmp(efiab.inactive->rev, pv_done)) {
+			if (pv_efiab_switch_committed_esp(
+				    efiab.inactive,
+				    "rollback booted the wrong slot") == 0)
+				return pv_efiab_set_rev_out(pv_rev_out,
+							    pv_done);
+			pv_log(ERROR, "rollback: couldn't reboot into slot %c",
+			       other);
+		} else {
+			pv_log(ERROR,
+			       "rollback: no slot holds committed revision %s "
+			       "(slot %c: %s, slot %c: %s)",
+			       pv_done, slot, slot_rev, other,
+			       *efiab.inactive->rev ? efiab.inactive->rev :
+						      "(none)");
+		}
+		return -1;
 	}
 
 	// normal boot, but the committed revision is on the other slot: the
