@@ -141,6 +141,7 @@ static void ctrl_auto_remove_req(struct evhttp_request *req, void *ctx)
 {
 	(void)ctx;
 	ctrl_remove_req(req);
+	pv_ctrl_caller_release(req);
 }
 
 static struct ctrl_run_req *crtl_add_request(struct evhttp_request *req)
@@ -300,6 +301,12 @@ static int ctrl_set_req_cb(struct evhttp_request *req, void *ctx)
 {
 	(void)ctx;
 
+	// one request per connection, so the caller is the one that connected
+	pv_ctrl_caller_accept(req);
+	evhttp_request_set_on_complete_cb(req, ctrl_auto_remove_req, NULL);
+	evhttp_add_header(evhttp_request_get_output_headers(req), "Connection",
+			  "close");
+
 	evhttp_request_set_header_cb(req, ctrl_router_cb);
 	return 0;
 }
@@ -412,6 +419,7 @@ void pv_ctrl_stop()
 	ctrl_free_cb_list(&pvctrl.custom_cb);
 	ctrl_free_cb_list(&pvctrl.normal_cb);
 	ctrl_free_request_list(&pvctrl.request);
+	pv_ctrl_caller_free_all();
 
 	pv_log(DEBUG, "server stopped");
 }

@@ -131,6 +131,8 @@ In addition to this, `mgmt` containers get these elements in /pantavisor:
 * Challenge and device-id information for [Pantacor Hub](remote-control.md#pantacor-hub).
 * While a [devmode](devmode.md#look-at-files-and-change-them) revision runs, a read-only directory `/pantavisor/devmode/<container>` per container, showing the whole filesystem of that container. Changes go to its inlay through `pvcontrol devmode files`.
 
+Pantavisor tells which container a connection to these sockets comes from by the cgroup of the process that opened it, and serves one control request per connection. On Linux 6.5 and later, it pins that process with a pidfd and refuses the connection if the process exited before it was identified.
+
 ## Restart Policy
 
 [Restart policy](../reference/pantavisor-state-format-v2.md#7-container-containerrunjson) defines how Pantavisor is going to [transition](updates.md#inprogress) into a new revision. There are two types of policies:

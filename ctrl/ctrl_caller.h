@@ -34,6 +34,11 @@ struct pv_ctrl_caller {
 	int method;
 };
 
+// identifies the caller of a new connection, before any request is read
+void pv_ctrl_caller_accept(struct evhttp_request *req);
+// forgets it once the connection's request is answered
+void pv_ctrl_caller_release(struct evhttp_request *req);
+void pv_ctrl_caller_free_all(void);
 int pv_ctrl_caller_init(struct pv_ctrl_caller *caller,
 			struct evhttp_request *req);
 

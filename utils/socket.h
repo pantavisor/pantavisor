@@ -23,9 +23,13 @@
 #ifndef UTILS_SOCKET_H
 #define UTILS_SOCKET_H
 
+#include <stdbool.h>
 #include <unistd.h>
 #include <sys/types.h>
 
 pid_t pv_socket_get_sender_pid(int fd);
+// pins the process that connected; -1 and ENOPROTOOPT before Linux 6.5
+int pv_socket_get_sender_pidfd(int fd);
+bool pv_socket_pidfd_alive(int pidfd);
 
 #endif

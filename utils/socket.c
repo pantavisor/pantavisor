@@ -24,8 +24,12 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 
 #include "socket.h"
@@ -40,4 +44,31 @@ pid_t pv_socket_get_sender_pid(int fd)
 		return -1;
 
 	return ucred.pid;
+}
+
+int pv_socket_get_sender_pidfd(int fd)
+{
+#ifdef SO_PEERPIDFD
+	int pidfd;
+	socklen_t len = sizeof(pidfd);
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &len) < 0)
+		return -1;
+
+	return pidfd;
+#else
+	(void)fd;
+	errno = ENOPROTOOPT;
+	return -1;
+#endif
+}
+
+bool pv_socket_pidfd_alive(int pidfd)
+{
+#ifdef SYS_pidfd_send_signal
+	return !syscall(SYS_pidfd_send_signal, pidfd, 0, NULL, 0);
+#else
+	(void)pidfd;
+	return false;
+#endif
 }

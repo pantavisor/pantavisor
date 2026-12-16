@@ -22,7 +22,6 @@
 
 #include "logserver_conninfo.h"
 #include "cgroup.h"
-#include "utils/socket.h"
 
 #include <stdlib.h>
 
@@ -35,11 +34,7 @@ struct pv_ls_conninfo *pv_ls_cinfo_new(int fd)
 	if (!ci)
 		return NULL;
 
-	ci->pid = pv_socket_get_sender_pid(fd);
-	if (ci->pid < 0)
-		goto err;
-
-	ci->cgroup = pv_cgroup_get_process_name(ci->pid);
+	ci->cgroup = pv_cgroup_get_peer_name(fd, &ci->pid);
 	if (!ci->cgroup)
 		goto err;
 

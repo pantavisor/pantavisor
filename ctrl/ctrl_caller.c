@@ -24,40 +24,115 @@
 #include "config.h"
 #include "pantavisor.h"
 #include "platforms.h"
-#include "socket.h"
+#include "cgroup.h"
 #include "state.h"
+#include "utils/list.h"
 
 #include <event2/http.h>
 #include <event2/bufferevent.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 #define MODULE_NAME "ctrl-caller"
 #define pv_log(level, msg, ...) vlog(MODULE_NAME, level, msg, ##__VA_ARGS__)
 #include "log.h"
 
-static int ctrl_caller_get_fd(struct evhttp_request *req)
+// connections and the caller that opened them, until their request is done
+struct ctrl_caller_conn {
+	int fd;
+	char *name;
+	struct dl_list lst;
+};
+
+static struct dl_list ctrl_callers = DL_LIST_HEAD_INIT(ctrl_callers);
+
+static int _ctrl_caller_get_fd(struct evhttp_request *req)
 {
-	return bufferevent_getfd(evhttp_connection_get_bufferevent(
-		evhttp_request_get_connection(req)));
+	struct evhttp_connection *con = evhttp_request_get_connection(req);
+	if (!con)
+		return -1;
+
+	return bufferevent_getfd(evhttp_connection_get_bufferevent(con));
+}
+
+static struct ctrl_caller_conn *_ctrl_caller_get(int fd)
+{
+	struct ctrl_caller_conn *it;
+	dl_list_for_each(it, &ctrl_callers, struct ctrl_caller_conn, lst)
+	{
+		if (it->fd == fd)
+			return it;
+	}
+	return NULL;
+}
+
+static void _ctrl_caller_free(struct ctrl_caller_conn *conn)
+{
+	dl_list_del(&conn->lst);
+	free(conn->name);
+	free(conn);
+}
+
+void pv_ctrl_caller_accept(struct evhttp_request *req)
+{
+	int fd = _ctrl_caller_get_fd(req);
+	if (fd < 0)
+		return;
+
+	// left by a connection on this fd that closed before its answer
+	struct ctrl_caller_conn *conn = _ctrl_caller_get(fd);
+	if (conn)
+		_ctrl_caller_free(conn);
+
+	char *name = pv_cgroup_get_peer_name(fd, NULL);
+	if (!name) {
+		pv_log(WARN, "couldn't identify caller on fd %d", fd);
+		return;
+	}
+
+	conn = calloc(1, sizeof(*conn));
+	if (!conn) {
+		pv_log(ERROR, "couldn't allocate caller for fd %d", fd);
+		free(name);
+		return;
+	}
+
+	conn->fd = fd;
+	conn->name = name;
+	dl_list_add(&ctrl_callers, &conn->lst);
+}
+
+void pv_ctrl_caller_release(struct evhttp_request *req)
+{
+	struct ctrl_caller_conn *conn =
+		_ctrl_caller_get(_ctrl_caller_get_fd(req));
+	if (conn)
+		_ctrl_caller_free(conn);
+}
+
+void pv_ctrl_caller_free_all(void)
+{
+	struct ctrl_caller_conn *it, *tmp;
+	dl_list_for_each_safe(it, tmp, &ctrl_callers, struct ctrl_caller_conn,
+			      lst)
+	{
+		_ctrl_caller_free(it);
+	}
 }
 
 int pv_ctrl_caller_init(struct pv_ctrl_caller *caller,
 			struct evhttp_request *req)
 {
-	pid_t pid = pv_socket_get_sender_pid(ctrl_caller_get_fd(req));
-	if (pid < 0) {
-		pv_log(WARN, "error requesting pid: %s", strerror(errno));
+	int fd = _ctrl_caller_get_fd(req);
+	struct ctrl_caller_conn *conn = _ctrl_caller_get(fd);
+	if (!conn) {
+		pv_log(WARN, "unknown caller on fd %d", fd);
 		return -1;
 	}
 
-	char *name = pv_cgroup_get_process_name(pid);
-	if (!name) {
-		pv_log(WARN, "couldn't get process name for pid = %d", pid);
-		return -1;
-	}
+	const char *name = conn->name;
 
-	int ret = -1;
 	caller->method = evhttp_request_get_command(req);
 
 	struct pantavisor *pv = pv_get_instance();
@@ -66,7 +141,7 @@ int pv_ctrl_caller_init(struct pv_ctrl_caller *caller,
 
 	if (!caller->plat && !is_pv) {
 		pv_log(WARN, "platform %s not found in current state", name);
-		goto out;
+		return -1;
 	}
 
 	if (is_pv)
@@ -74,10 +149,6 @@ int pv_ctrl_caller_init(struct pv_ctrl_caller *caller,
 	else
 		caller->is_privileged =
 			pv_platform_has_role(caller->plat, PLAT_ROLE_MGMT);
-	ret = 0;
-out:
-	if (name)
-		free(name);
 
-	return ret;
+	return 0;
 }

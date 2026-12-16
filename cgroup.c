@@ -45,6 +45,7 @@
 #include "utils/str.h"
 #include "utils/math.h"
 #include "utils/fs.h"
+#include "utils/socket.h"
 
 #define MODULE_NAME "cgroup"
 #define pv_log(level, msg, ...)                                                \
@@ -684,7 +685,7 @@ static char *pv_cgroup_parse_proc_unified(FILE *fd)
 	return NULL;
 }
 
-char *pv_cgroup_get_process_name(pid_t pid)
+static char *_cgroup_get_process_name(pid_t pid)
 {
 	int len;
 	char path[PATH_MAX];
@@ -710,6 +711,45 @@ char *pv_cgroup_get_process_name(pid_t pid)
 	fclose(fd);
 
 	return pname;
+}
+
+char *pv_cgroup_get_peer_name(int fd, pid_t *peer_pid)
+{
+	pid_t pid = pv_socket_get_sender_pid(fd);
+	if (pid < 0) {
+		pv_log(WARN, "could not get peer pid: %s", strerror(errno));
+		return NULL;
+	}
+
+	int pidfd = pv_socket_get_sender_pidfd(fd);
+	if (pidfd < 0 && errno != ENOPROTOOPT) {
+		pv_log(WARN, "could not pin peer pid %d: %s", pid,
+		       strerror(errno));
+		return NULL;
+	}
+
+	if (pidfd < 0) {
+		WARN_ONCE("no SO_PEERPIDFD (Linux < 6.5): callers are "
+			  "identified by pid, without pid reuse checks");
+	}
+
+	char *name = _cgroup_get_process_name(pid);
+
+	// the peer may have exited and its pid been reused before the read
+	if (name && pidfd >= 0 && !pv_socket_pidfd_alive(pidfd)) {
+		pv_log(WARN, "peer pid %d exited before it was identified",
+		       pid);
+		free(name);
+		name = NULL;
+	}
+
+	if (pidfd >= 0)
+		close(pidfd);
+
+	if (peer_pid)
+		*peer_pid = pid;
+
+	return name;
 }
 
 static void pv_cgroup_remove_retry(const char *path)

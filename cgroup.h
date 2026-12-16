@@ -46,7 +46,8 @@ const char *pv_cgroup_get_version_str(void);
 int pv_cgroup_init(void);
 void pv_cgroup_umount(void);
 
-char *pv_cgroup_get_process_name(pid_t pid);
+// name of the process connected to socket fd, NULL if it cannot be told
+char *pv_cgroup_get_peer_name(int fd, pid_t *peer_pid);
 
 void pv_cgroup_destroy(const char *name);
 
