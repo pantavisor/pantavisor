@@ -42,14 +42,47 @@ if [ -n "$plat_tty" ]; then
 	exec lxc-console $lxc_path_opt --name "$plat" -t "$plat_tty"
 fi
 
-PVUSER=${PVUSER:-root}
-echo_debug "PVUSER: $PVUSER"
+# the new nsenter --caps takes uid, gid, groups and caps of the target; older
+# ones only trim the capabilities and stay root. Tell them apart by what a host
+# binary sees when run through nsenter -t with no namespace flags: the target's
+# uid with the new one, root with the others. A root target gives the same
+# result either way, so it keeps the old path.
+newcreds=
+uid=$(awk '/^Uid:/ { print $3; exit }' "/proc/$p/status")
+if [ -n "$uid" ] && [ "$uid" != "0" ]; then
+	seen=$(nsenter -t "$p" --caps -- awk '/^Uid:/ { print $3; exit }' /proc/self/status 2>/dev/null)
+	[ "$seen" = "$uid" ] && newcreds=1
+fi
 
 # get home directory and login shell from passwd entry, format is:
 # name:password:UID:GID:GECOS:directory:shell
-IFS=":" read -r _ _ _ _ _ home shell 2>/dev/null << EOF
+if [ -z "$PVUSER" ] && [ -n "$newcreds" ]; then
+	# --caps runs us as the uid of the container's first process
+	# read the container's passwd from inside the container, with its own credentials
+	# the device busybox is built without timeout
+	command -v timeout >/dev/null 2>&1 && tmo="timeout 5" || tmo=
+	passwd_line=$($tmo nsenter --target "$p" --mount --uts --ipc --net --pid --caps -- cat /etc/passwd 2>/dev/null |
+		head -c 65536 | awk -F: -v uid="$uid" '$3 == uid { print; exit }')
+	IFS=":" read -r PVUSER _ _ _ _ home shell 2>/dev/null << EOF
+$passwd_line
+EOF
+	PVUSER=${PVUSER:-$uid}
+	# a service account's nologin shell would refuse our command
+	case "$shell" in */nologin|*/false) shell= ;; esac
+	# accept only absolute paths made of printable characters
+	valid_path() {
+		case "$1" in /*) ;; *) return 1 ;; esac
+		case "$1" in *[![:print:]]*) return 1 ;; esac
+	}
+	valid_path "$home" || home=
+	valid_path "$shell" || shell=
+else
+	PVUSER=${PVUSER:-root}
+	IFS=":" read -r _ _ _ _ _ home shell 2>/dev/null << EOF
 $(nsenter --target "$p" --mount -- grep "^$PVUSER:" /etc/passwd)
 EOF
+fi
+echo_debug "PVUSER: $PVUSER"
 
 # set default values if no passwd entry was found
 shell="${shell:-/bin/sh}"
@@ -81,7 +114,7 @@ echo_debug running command: "$@"
 # where argv0 is set to its default value "sh". The arguments to exec are in
 # single quotes, so that the called sh process expands those arguments instead
 # of the calling (i.e. this) process.
-set -- sh -c "[ -x '$home' ] && cd '$home'; "'exec "$@"' sh "$@"
+set -- sh -c '[ -x "$1" ] && cd -- "$1"; shift; exec "$@"' sh "$home" "$@"
 
 # check if nsenter supports --caps
 caps=
@@ -89,7 +122,7 @@ if nsenter --caps /bin/true &>/dev/null; then
 	caps=--caps
 fi
 
-# check if nsenter supports -C 
+# check if nsenter supports -C
 cgroups=
 if nsenter -t $$ -C /bin/true &>/dev/null; then
 	cgroups=-C
