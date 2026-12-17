@@ -23,3 +23,7 @@ user-meta empty: yes
 == pv-example-norole: cannot see mgmt's logs or any per-container meta snapshot ==
 pv-example-mgmt logs visible: no
 device-meta.pv-example-mgmt present: no
+== pv-example-norole: a pv-ctrl connection keeps the caller it was opened by ==
+first request, from pv-example-norole:
+  HTTP/1.1 403 Forbidden
+connection closed after the first answer

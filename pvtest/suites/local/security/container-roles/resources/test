@@ -48,3 +48,50 @@ echo "user-meta empty: $([ -z "$norole_usermeta" ] && echo yes || echo no)"
 echo "== pv-example-norole: cannot see mgmt's logs or any per-container meta snapshot =="
 echo "pv-example-mgmt logs visible: $(pventer -c "pv-example-norole" test -e "/pantavisor/logs/$REV/pv-example-mgmt" && echo yes || echo no)"
 echo "device-meta.pv-example-mgmt present: $(pventer -c "pv-example-norole" test -e "/pantavisor/device-meta.pv-example-mgmt" && echo yes || echo no)"
+
+echo "== pv-example-norole: a pv-ctrl connection keeps the caller it was opened by =="
+# The caller pid is moved to Pantavisor's own cgroup between two requests on
+# one connection, standing in for a privileged process that reuses the pid.
+norole_pid=$(pvcontrol ls | jq -r '.[] | select(.name == "pv-example-norole") | .pid')
+pv_exec sh -s "$norole_pid" <<'EOF'
+cg_procs() {
+	line=$(grep -m1 ":name=pantavisor:" /proc/$1/cgroup) ||
+		line=$(grep -m1 "^0::" /proc/$1/cgroup)
+	case "$line" in
+	0::*) mnt=$(awk '$3 == "cgroup2" { print $2; exit }' /proc/mounts) ;;
+	*) mnt=$(awk '$3 == "cgroup" && $4 ~ /name=pantavisor/ { print $2; exit }' /proc/mounts) ;;
+	esac
+	echo "$mnt${line#*:*:}/cgroup.procs"
+}
+statuses() { grep -a "^HTTP/" | tr -d "\r" | sed "s/^/  /"; }
+req() { printf 'GET /containers HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3; sleep 2; }
+
+sock=/run/pantavisor/pv/pv-ctrl
+[ -S "$sock" ] || sock=/pv/pv-ctrl
+pv_pid=$(pidof pantavisor | tr " " "\n" | sort -n | head -1)
+d=$(mktemp -d)
+mkfifo "$d/in"
+sh -c "echo \$\$ > $(cg_procs "$1"); exec nc -U $sock" < "$d/in" > "$d/out" 2> /dev/null &
+nc_pid=$!
+exec 3> "$d/in"
+sleep 1
+
+echo "first request, from pv-example-norole:"
+req
+statuses < "$d/out"
+seen=$(wc -c < "$d/out")
+
+if kill -0 "$nc_pid" 2> /dev/null; then
+	echo "second request, same connection, pid now in the Pantavisor cgroup:"
+	echo "$nc_pid" > "$(cg_procs "$pv_pid")"
+	req
+	tail -c +$((seen + 1)) "$d/out" | statuses
+	[ "$(wc -c < "$d/out")" -gt "$seen" ] || echo "  (no answer)"
+else
+	echo "connection closed after the first answer"
+fi
+
+exec 3>&-
+kill "$nc_pid" 2> /dev/null
+rm -rf "$d"
+EOF
