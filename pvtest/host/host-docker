@@ -22,18 +22,11 @@ setup_network0() {
 	eval "exec ${NET0_FD}>&-"
 }
 
-_AE_DOCKER_ARGS=(
-	--net=test-appengine-net
-	--cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add MKNOD
-	# SYSLOG: used to exercise logserver use of /dev/kmsg
-	--cap-add SYSLOG
-	--device /dev/kmsg --device /dev/hwrng --device /dev/loop-control
-	--device-cgroup-rule 'b 7:* rmw'
-	--security-opt apparmor=unconfined --security-opt seccomp=unconfined
-	--mount type=tmpfs,target=/usr/lib/lxc/rootfs
-	--mount type=tmpfs,target=/volumes
-	--mount type=tmpfs,target=/configs
-)
+# The App Engine bootloader, shipped beside the host scripts
+PV_APPENGINE_BOOT="${PV_APPENGINE_BOOT:-$(cd "$_pvtest_root" && pwd)/pv-appengine-boot}"
+
+mapfile -t _AE_DOCKER_ARGS < <("$PV_APPENGINE_BOOT" docker-args)
+_AE_DOCKER_ARGS=(--net=test-appengine-net "${_AE_DOCKER_ARGS[@]}")
 
 _image_tar() {
 	[ -f "images/$1" ] && { echo "images/$1"; return 0; }

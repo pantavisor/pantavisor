@@ -1,0 +1,15 @@
+== initial revision ==
+first boot image
+== update to the release BSP ==
+== locals/appengine-bsp: DONE ==
+locals/appengine-bsp
+rootfs image
+== update to a broken rootfs (refused at install) ==
+== locals/appengine-bsp-bad: refused ==
+{"status":"ERROR","status-msg":"Internal error","progress":100,"retries":0,"logs":"{\"tsec\":0,\"tnano\":0,\"platform\":\"pantavisor\",\"lvl\":\"ERROR\",\"src\":\"tsh\",\"msg\":\"command failed /usr/lib/pantavisor/pv/hooks/system.d/appengine-rootfs-check status: 1\"}\n{\"tsec\":0,\"tnano\":0,\"platform\":\"pantavisor\",\"lvl\":\"ERROR\",\"src\":\"hooks\",\"msg\":\"hook /usr/lib/pantavisor/pv/hooks/system.d/appengine-rootfs-check failed: -1\"}\n{\"tsec\":0,\"tnano\":0,\"platform\":\"pantavisor\",\"lvl\":\"ERROR\",\"src\":\"bootloader\",\"msg\":\"hook system-install-update has failed, install update failed\"}\n"}
+locals/appengine-bsp
+rootfs image
+== back to the factory BSP ==
+== locals/appengine-bsp-factory: DONE ==
+locals/appengine-bsp-factory
+first boot image

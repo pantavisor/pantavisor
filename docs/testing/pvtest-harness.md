@@ -66,7 +66,7 @@ target:
  │  │  N slots over a    │──SSH───►┌────────────┴─────────────┐           │
  │  │  global FIFO; each │──HTTP──►│  pantavisor-appengine-N  │  …        │
  │  │  slot re-types its │         └────────────┬─────────────┘           │
- │  │  container on      │                      │ docker logs -f          │
+ │  │  container on      │                      │ pv-appengine-boot loop  │
  │  │  demand            │                      ▼                         │
  │  └────────────────────┘              <container>.log  (on the host)    │
  └────────────────────────────────────────────────────────────────────────┘
@@ -131,9 +131,9 @@ In this model, the initial revision and env config are seeded before boot, so th
 comes up already on the test initial revision. For this, the host sets `PVTEST_RETYPE` to
 tell the tester how to request for new targets to test:
 
-- `container`: the host boots a new container with empty storage, and its `pv-appengine`
-  entrypoint deploys the staged tarballs as the factory revision. Boot config is simply
-  set as container environment variables.
+- `container`: the host starts a `pv-appengine-boot` loop on empty storage, whose first
+  boot deploys the staged tarballs as the factory revision. Boot config is simply set as
+  container environment variables. Each reboot is a new container under the same name.
 - `flash`: the host runs the manifest's `flash=` script, which flashes the board with
   that same factory revision and boot config. A flash takes far longer than a container
   boot, so this trades speed for a factory-fresh board on every test. See

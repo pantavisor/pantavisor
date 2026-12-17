@@ -230,8 +230,8 @@ Before committing a new test, always check that it shares these rules:
     should always have the same toolset.
 19. **Prefer shared utils to re-inventing the wheel:** Always source `utils` at the top
     of the test script. It provides `pvcontrol`, `pventer`, `pvcurl`, `pv_exec`, the
-    `wait_for_*` helpers, `pv_crash`, `pvr_clone_local_or_die` and `pvr_post_rev`. After
-    a reboot or `pv_crash`, fence the comeback with `wait_for_down`, followed by
+    `wait_for_*` helpers, `pv_crash` (SIGTERM), `pv_kill` (SIGKILL), `pvr_clone_local_or_die`
+    and `pvr_post_rev`. After a reboot, `pv_crash` or `pv_kill`, fence the comeback with `wait_for_down`, followed by
     `wait_for_target_ready`.
 20. **Never hardcode a Hub URL:** Use `$PVTEST_HUB_URL`, exported by `utils` instead of
     directly hardcoding `api.pantahub.com`, as we test both against that and the stage

@@ -1,0 +1,62 @@
+#!/bin/sh
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+# The first boot image carries the seeds, a rootfs imported from a BSP does not
+booted_image() {
+	pv_exec test -e /usr/lib/pantavisor/pvtx.d/bsp.tgz && echo "first boot image" || echo "rootfs image"
+}
+
+mask_progress() {
+	sed 's/\\\"tsec\\\":[0-9]\+/\\\"tsec\\\":0/g; s/\\\"tnano\\\":[0-9]\+/\\\"tnano\\\":0/g; s/\\\"msg\\\":\\\"([a-zA-Z_][a-zA-Z0-9_]*:[0-9]\+) /\\\"msg\\\":\\\"/g'
+}
+
+factory="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$factory"
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout"
+
+echo "== initial revision =="
+booted_image
+
+echo "== update to the release BSP =="
+dir=$(mktemp -d)
+tar xzf "${PVTEST_ROOT:-/work}/local/common/tarballs/pantavisor-bsp.pvrexport.tgz" -C "$dir" > /dev/null 2>&1 \
+	|| { echo "ERROR: failed to extract the release BSP" >&2; exit 1; }
+pvr merge "$dir" > /dev/null 2>&1 || { echo "ERROR: pvr merge of the release BSP failed" >&2; exit 1; }
+rm -rf "$dir"
+pvr checkout > /dev/null 2>&1
+# the release BSP boots its rootfs, not an initrd
+rm -f bsp/pantavisor
+pvr add . > /dev/null 2>&1
+pvr commit > /dev/null 2>&1
+pvr post --rev "locals/appengine-bsp" > /dev/null 2>&1
+wait_for_revision_state "locals/appengine-bsp" "DONE" > /dev/null 2>&1 \
+	|| { echo "ERROR: timeout waiting for locals/appengine-bsp to reach DONE" >&2; exit 1; }
+echo "== locals/appengine-bsp: DONE =="
+pvcontrol devmeta ls | jq -M -r '.["pantavisor.revision"]'
+booted_image
+
+echo "== update to a broken rootfs (refused at install) =="
+echo "not a tarball" > bsp/appengine.tar.gz
+pvr add . > /dev/null 2>&1
+pvr commit > /dev/null 2>&1
+pvr post --rev "locals/appengine-bsp-bad" > /dev/null 2>&1
+wait_for_value "pvcontrol steps show-progress locals/appengine-bsp-bad | jq -r '.status | if . == \"ERROR\" or . == \"WONTGO\" then \"failed\" else . end'" "failed" 300 > /dev/null 2>&1 \
+	|| { echo "ERROR: timeout waiting for locals/appengine-bsp-bad to fail" >&2; exit 1; }
+wait_for_value "pvcontrol devmeta ls | jq -r '.\"pantavisor.status\"'" "READY" 90 > /dev/null 2>&1 \
+	|| { echo "ERROR: timeout waiting for pantavisor.status READY after the refused update" >&2; exit 1; }
+echo "== locals/appengine-bsp-bad: refused =="
+pvcontrol steps show-progress locals/appengine-bsp-bad | mask_progress
+pvcontrol devmeta ls | jq -M -r '.["pantavisor.revision"]'
+booted_image
+
+echo "== back to the factory BSP =="
+cd "$factory"
+pvr post --rev "locals/appengine-bsp-factory" > /dev/null 2>&1
+wait_for_revision_state "locals/appengine-bsp-factory" "DONE" > /dev/null 2>&1 \
+	|| { echo "ERROR: timeout waiting for locals/appengine-bsp-factory to reach DONE" >&2; exit 1; }
+echo "== locals/appengine-bsp-factory: DONE =="
+pvcontrol devmeta ls | jq -M -r '.["pantavisor.revision"]'
+booted_image

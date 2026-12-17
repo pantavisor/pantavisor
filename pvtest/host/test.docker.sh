@@ -83,6 +83,21 @@ usage() {
 }
 
 
+# Image tag prefix of the boot loops of slot $1
+_slot_tag() { printf '%s-%s-' "$USER" "$1"; }
+
+# Kill the boot loops of slot $1 still alive, from this run or an interrupted one
+_kill_slot_loops() {
+	pkill -KILL -u "$(id -u)" -f "pv-appengine-boot run .* -t $(_slot_tag "$1")" 2> /dev/null || true
+}
+
+# Untag the revision images of slot $1
+_rmi_slot_tags() {
+	docker images --format '{{.Repository}}:{{.Tag}}' pantavisor-appengine \
+		| grep -F "pantavisor-appengine:$(_slot_tag "$1")" \
+		| xargs -r docker rmi > /dev/null 2>&1 || true
+}
+
 clean_docker() {
 	local names="pantavisor-appengine pantavisor-appengine-netsim pantavisor-appengine-tester"
 
@@ -96,6 +111,20 @@ clean_docker() {
 		done
 		[ "$match" = true ] && docker rm -f "$cid" > /dev/null 2>&1
 	done < <(docker ps -aq)
+
+	# boot loops and revision images of the slots no run holds
+	local sf s fd
+	for sf in /tmp/pv_appengine.slot.*.lock; do
+		[ -e "$sf" ] || continue
+		s=${sf#/tmp/pv_appengine.slot.}; s=${s%.lock}
+		exec {fd}< "$sf" || continue
+		if flock -n "$fd"; then
+			_kill_slot_loops "$s"
+			docker ps -aq --filter "name=pantavisor-appengine-${USER}-${s}-" | xargs -r docker rm -f > /dev/null 2>&1
+			_rmi_slot_tags "$s"
+		fi
+		exec {fd}<&-
+	done
 
 	# no -f: untagging is enough, the image itself goes once its last tag does
 	for n in $names; do
@@ -112,6 +141,7 @@ _abort_run() {
 	local p
 	for p in $(jobs -p); do kill -TERM "$p" > /dev/null 2>&1 || true; done
 
+	_kill_slot_loops "$slot"
 	# anchored so slot 1 never reaps slot 10's containers ("-p" runs share a host)
 	docker ps -aq \
 		--filter "name=pantavisor-tester-${USER}-${slot}$" \
@@ -119,6 +149,7 @@ _abort_run() {
 		--filter "name=pantavisor-appengine-${USER}-${slot}-" \
 		| xargs -r docker rm -f > /dev/null 2>&1 || true
 	docker rm -f "pantavisor-netsim-${USER}-${slot}" > /dev/null 2>&1 || true
+	_rmi_slot_tags "$slot"
 
 	exit 130
 }
@@ -159,8 +190,12 @@ teardown_network() {
 	sudo -n modprobe -r mac80211_hwsim
 }
 
+# Boot loop dir of storage key $1
+_boot_dir() { printf '%s/boot/%s' "$work_path" "$1"; }
+
+# Start the boot loop of storage key $3 (default: $1) as container $1
 _boot_appengine() {
-	local ae="$1" cfg="$2" storage_key="$3" initial_rev="$4" pvtx_extra_dir="$5"
+	local ae="$1" cfg="$2" storage_key="${3:-$1}" initial_rev="$4" pvtx_extra_dir="$5"
 	local PVTEST_LOG_TAG="$ae"
 
 	local _cfg_env=() _kv _conf=
@@ -172,7 +207,7 @@ _boot_appengine() {
 	done
 	[ -z "$_conf" ] || _cfg_env+=(-e "PV_APPENGINE_CONFIG=$_conf")
 
-	local storage_dir="$work_path/storage/${storage_key:-$ae}"
+	local storage_dir="$work_path/storage/$storage_key"
 	mkdir -p "$storage_dir"
 
 	local ae_valgrind_args=()
@@ -189,12 +224,20 @@ _boot_appengine() {
 		)
 	fi
 
-	if ! docker run \
-		--name "$ae" \
-		-d \
-		--rm \
-		"${_AE_DOCKER_ARGS[@]}" \
-		-v "$storage_dir":/var/pantavisor/storage \
+	# the tester tails the log as soon as the retype replies
+	touch "$work_path/${ae}.log"
+	rm -f "$(_boot_dir "$storage_key")/pid"
+	"$PV_APPENGINE_BOOT" run \
+		-d "$(_boot_dir "$storage_key")" \
+		-s "$storage_dir" \
+		-c "$ae" \
+		-i "pantavisor-appengine:$PVTEST_IMAGE_TAG" \
+		-t "$(_slot_tag "$slot")$(printf '%s' "$storage_key" | tr -c 'A-Za-z0-9_.-' '_')" \
+		-l "$work_path/${ae}.log" \
+		-P "$ae" \
+		-a -c -a "ph_metadata.devmeta.interval=15" \
+		"$storage_key" -- \
+		--net=test-appengine-net \
 		"${ae_valgrind_args[@]}" \
 		"${ae_seed_args[@]}" \
 		-e VALGRIND="$valgrind" \
@@ -204,42 +247,24 @@ _boot_appengine() {
 		-e PV_LOG_SERVER_OUTPUTS="filetree,stdout_direct" \
 		-e PV_LOG_TIMESTAMP="absolute" \
 		"${_cfg_env[@]}" \
-		"pantavisor-appengine:$PVTEST_IMAGE_TAG" \
-			/usr/bin/pv-appengine -c "ph_metadata.devmeta.interval=15" > /dev/null; then
-		return 1
-	fi
-	pvtest_log DEBUG "started appengine (cfg=[${cfg:-<none>}])"
+		< /dev/null > /dev/null 2>&1 &
 
-	# Dump docker logs into appengine worker log
-	touch "$work_path/${ae}.log"
-	docker logs -f "$ae" 2>/dev/null \
-		| while IFS= read -r _pv_line; do printf '[%s] %s\n' "$ae" "${_pv_line#"[pantavisor] "}"; done \
-		>> "$work_path/${ae}.log" &
-	echo $! > "$work_path/.logpid.$ae"
+	# the loop refuses a storage key whose previous loop is still alive
+	local i=0
+	while [ ! -s "$(_boot_dir "$storage_key")/pid" ] && [ "$i" -lt 50 ]; do
+		kill -0 $! 2> /dev/null || { pvtest_log ERROR "boot loop of $storage_key exited at start"; return 1; }
+		sleep 0.1
+		i=$((i + 1))
+	done
+	pvtest_log DEBUG "started appengine boot loop (storage=$storage_key cfg=[${cfg:-<none>}])"
 	return 0
 }
 
+# Stop container $1 through the boot loop of storage key $2
 _stop_appengine() {
-	local ae="$1"
-	local _grace=30 _elapsed=0 _status=
-
-	# Wait for graceful exit (tester has already issued pvcontrol cmd poweroff)
-	while _status=$(docker inspect -f '{{.State.Status}}' "$ae" 2>/dev/null) \
-	      && [ "$_status" = "running" ] && [ "$_elapsed" -lt "$_grace" ]; do
-		sleep 1
-		_elapsed=$((_elapsed + 1))
-	done
-
-	# Force stop
-	if [ "${_status:-}" = "running" ]; then
-		docker stop --time 5 "$ae" > /dev/null 2>&1 || true
-	fi
-
-	# Kill log tail
-	if [ -f "$work_path/.logpid.$ae" ]; then
-		kill "$(cat "$work_path/.logpid.$ae")" 2>/dev/null || true
-		rm -f "$work_path/.logpid.$ae"
-	fi
+	local ae="$1" storage_key="${2:-$1}"
+	# the tester has normally issued pvcontrol cmd poweroff already
+	"$PV_APPENGINE_BOOT" stop -d "$(_boot_dir "$storage_key")" -c "$ae" -g 30 "$storage_key"
 }
 
 
@@ -250,7 +275,7 @@ _retype_handle_appengine() {
 
 	# Stop appengine and report status down
 	old=$(cat "$stf" 2>/dev/null)
-	[ -n "$old" ] && _stop_appengine "$old"
+	[ -n "$old" ] && _stop_appengine ${old}
 	: > "$stf"
 	if [ -n "$release" ]; then
 		_retype_reply "$ctrl" "$id" "status=down"
@@ -265,9 +290,11 @@ _retype_handle_appengine() {
 
 	# Start appengine with settings from ctrl, then report status ready/failed
 	ae="pantavisor-appengine-${USER}-${slot}-w${S}-g${gen}"
+	stor="${stor:-$ae}"
 	cfg="$cfg PV_LOOP_INDEX_BASE=$(( (slot * 64 + S) * 64 ))"
 	if _boot_appengine "$ae" "$cfg" "$stor" "$rev" "${seed:+$ctrl/seed/$seed}"; then
-		printf '%s' "$ae" > "$stf"
+		# the boot loop is keyed by storage, which outlives the per-boot container name
+		printf '%s %s' "$ae" "$stor" > "$stf"
 		# Reachable by the run key mounted in the tester, at the name just booted
 		_retype_reply "$ctrl" "$id" "ae=$ae" "exec=$(pvtest_ssh_cmd "$ae")" "host=$ae" \
 			"status=ready"
@@ -368,7 +395,9 @@ _run_pass() {
 	touch "$ctrl_dir/stop"
 	wait "$svc_pid" 2>/dev/null || true
 	if [ "$retype_mech" = "container" ]; then
+		_kill_slot_loops "$slot"
 		docker ps -aq --filter "name=pantavisor-appengine-${USER}-${slot}-" | xargs -r docker rm -f 2>/dev/null || true
+		_rmi_slot_tags "$slot"
 	fi
 
 	return $res
@@ -568,7 +597,9 @@ run_test() {
 	local tester_name="pantavisor-tester-${USER}-${slot}"
 	local netsim_name="pantavisor-netsim-${USER}-${slot}"
 
+	_kill_slot_loops "$slot"
 	docker ps -aq --filter "name=pantavisor-appengine-${USER}-${slot}-" | xargs -r docker rm -f 2>/dev/null || true
+	_rmi_slot_tags "$slot"
 	docker ps -aq \
 		--filter "name=pantavisor-tester-${USER}-${slot}$" \
 		--filter "name=pantavisor-tester-${USER}-${slot}-" \
@@ -750,6 +781,7 @@ run_test() {
 			_release_device
 		else
 			_stop_appengine "$_iae"
+			_rmi_slot_tags "$slot"
 			[ -z "$PVTEST_EXEC" ] && rm -rf "$shared_ssh_dir"
 		fi
 		release_slot

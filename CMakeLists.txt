@@ -483,7 +483,7 @@ install(FILES ${HOOK_CONFIGS}
 ELSE()
 install(DIRECTORY
 	DESTINATION ${PV_INSTALL_FULL_PVLIBDIR}/hooks/system.d
-	DIRECTORY_PERMISSIONS WORLD_READ GROUP_READ OWNER_READ OWNER_WRITE)
+	DIRECTORY_PERMISSIONS WORLD_READ WORLD_EXECUTE GROUP_READ GROUP_EXECUTE OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 ENDIF()
 
 ## PVCONTROL
@@ -536,7 +536,17 @@ configure_file(
     @ONLY
 )
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/pv-appengine
+    ${CMAKE_CURRENT_SOURCE_DIR}/appengine/pv-appengine-boot
     DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/appengine/appengine-rootfs-check.in
+    ${CMAKE_CURRENT_BINARY_DIR}/appengine-rootfs-check
+    @ONLY
+)
+install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/appengine-rootfs-check
+    DESTINATION ${PV_INSTALL_FULL_PVLIBDIR}/hooks/system.d
 )
 
 configure_file(

@@ -1,0 +1,380 @@
+#!/bin/bash
+
+# Host-side bootloader of Pantavisor App Engine: one container per boot, image per revision
+
+REPO=pantavisor-appengine
+CTR_STORAGE=/var/pantavisor/storage
+BOOT_ARGS=(
+	--cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add MKNOD
+	--cap-add SYSLOG
+	--device /dev/kmsg --device /dev/hwrng --device /dev/loop-control
+	--device-cgroup-rule 'b 7:* rmw'
+	--security-opt apparmor=unconfined --security-opt seccomp=unconfined
+	--mount type=tmpfs,target=/usr/lib/lxc/rootfs
+	--mount type=tmpfs,target=/volumes
+	--mount type=tmpfs,target=/configs
+)
+
+usage() {
+	cat <<EOF
+Usage: $0 <command> [options] NAME [-- DOCKER_RUN_ARGS...]
+Boot Pantavisor App Engine instance NAME, one container per boot
+
+Commands:
+  run         Boot loop: select the revision, import its image, run it, repeat on reboot
+  stop        Power off and end the boot loop
+  status      Print running or stopped
+  rmi         Remove the TAG-* images of the instance
+  docker-args Print the docker run arguments every boot uses
+
+Options:
+  -d DIR      Instance dir: lock, pid, stop file (default: $STATE_ROOT/NAME)
+  -s STORAGE  Storage host dir or volume name (default: DIR/storage)
+  -c NAME     Container name (default: NAME)
+  -i IMAGE    First boot image (default: $REPO:latest)
+  -t TAG      Image tag prefix: $REPO:TAG-<sha> (default: \$USER-NAME)
+  -l FILE     Console log, appended (default: DIR/console.log)
+  -P PREFIX   Prefix console lines with [PREFIX]
+  -a ARG      Argument for pv-appengine (repeatable)
+  -g SECS     stop: grace before the loop is killed (default: 60)
+EOF
+}
+
+STATE_ROOT="${PV_APPENGINE_BOOT_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pv-appengine}"
+
+log() {
+	local level="$1"
+	shift
+	printf '[pvtest] %s %s -- [pv-appengine-boot]: %s\n' "$(date +%s)" "$level" "$*" >> "${log_file:-/dev/stderr}"
+	[ "$level" = ERROR ] && [ -n "$log_file" ] && printf 'pv-appengine-boot: %s\n' "$*" >&2
+	return 0
+}
+
+# Run sh script $1 in the first boot image with the storage at /s; $2: ro|rw
+helper() {
+	docker run --rm --entrypoint sh -v "$storage":/s:"${2:-ro}" "$image" -c "$1" < /dev/null
+}
+
+# Exact value of key $2 in uboot.txt dump $1
+env_get() { tr '\0' '\n' < "$1" 2>/dev/null | sed -n "s/^$2=//p" | head -n1; }
+
+# Fetch uboot.txt and the state JSONs of pv_rev and pv_try into dir $1
+read_boot_state() {
+	rm -rf "$1" && mkdir -p "$1" || return 1
+	helper '
+		cd /s || exit 1
+		f=boot/uboot.txt
+		[ -f $f ] || exit 0
+		set -- $f
+		for k in pv_rev pv_try; do
+			r=$(tr "\0" "\n" < $f | sed -n "s/^$k=//p" | head -n1)
+			[ -n "$r" ] && [ -f "trails/$r/.pvr/json" ] && set -- "$@" "trails/$r/.pvr/json"
+		done
+		tar -cf - "$@"' | tar -C "$1" -xf - 2> /dev/null
+}
+
+# Rewrite uboot.txt with pv_trying=$1 appended after every other key, NUL-padded
+write_trying() {
+	helper "
+		f=/s/boot/uboot.txt
+		size=\$(wc -c < \$f)
+		[ \"\$size\" -ge 1024 ] || size=1024
+		{ tr '\\0' '\\n' < \$f | grep -v -e '^pv_trying=' -e '^\$' | tr '\\n' '\\0'
+		  printf 'pv_trying=%s\\0' '$1'
+		  head -c \$size /dev/zero; } | head -c \$size > \$f.tmp
+		chmod 600 \$f.tmp && mv \$f.tmp \$f && sync" rw
+}
+
+# Print "<file> <sha>" of the rootfs tarball named by state JSON $1, nothing if none
+rootfs_of() {
+	[ -f "$1" ] || return 0
+	jq -r '(."bsp/run.json".appengine_rootfs // empty) as $f
+		| select($f != "") | "\($f) \(.["bsp/" + $f] // "")"' "$1" 2> /dev/null
+}
+
+# Image to boot for state JSON $1
+image_of() {
+	local f sha
+	read -r f sha < <(rootfs_of "$1")
+	if [ -n "$f" ]; then printf '%s:%s-%s' "$REPO" "$tag" "$sha"; else printf '%s' "$image"; fi
+}
+
+# docker import --change arguments reproducing the first boot image config, plus the sha label $1
+import_changes() {
+	docker image inspect "$image" | jq -r --arg sha "$1" '.[0].Config
+		| (if .Entrypoint then "ENTRYPOINT \(.Entrypoint | tojson)" else empty end),
+		  (if .Cmd then "CMD \(.Cmd | tojson)" else empty end),
+		  (.Env // [] | .[] | "ENV \(sub("="; "=\""))\""),
+		  (if (.WorkingDir // "") != "" then "WORKDIR \(.WorkingDir)" else empty end),
+		  "LABEL pv.bsp.sha=\($sha)"'
+}
+
+# Make image $1 from revision $2's tarball $3 with sha $4
+import_image() {
+	local img="$1" rev="$2" file="$3" sha="$4" lock_fd existing platform got
+	local -a changes=()
+	if [ -z "$sha" ]; then
+		log ERROR "revision $rev: no sha256 for bsp/$file in the state"
+		return 1
+	fi
+	exec {lock_fd}> /tmp/pv_appengine.import.lock || return 1
+	flock "$lock_fd"
+	if docker image inspect "$img" > /dev/null 2>&1; then
+		exec {lock_fd}>&-
+		return 0
+	fi
+	existing=$(docker images -q --filter "label=pv.bsp.sha=$sha" | head -n1)
+	if [ -n "$existing" ]; then
+		log INFO "tagging image $existing as $img"
+		docker tag "$existing" "$img"
+		local rc=$?
+		exec {lock_fd}>&-
+		return $rc
+	fi
+	platform=$(docker image inspect -f '{{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}' "$image")
+	mapfile -t changes < <(import_changes "$sha")
+	local -a change_args=()
+	local c
+	for c in "${changes[@]}"; do change_args+=(--change "$c"); done
+	log INFO "importing $img from revision $rev bsp/$file"
+	local sumf
+	sumf=$(mktemp)
+	helper "cat '/s/trails/$rev/bsp/$file'" \
+		| tee >(sha256sum | cut -d' ' -f1 > "$sumf") \
+		| docker import --platform "$platform" "${change_args[@]}" - "$img" > /dev/null
+	local -a st=("${PIPESTATUS[@]}")
+	wait $! 2> /dev/null
+	got=$(cat "$sumf")
+	rm -f "$sumf"
+	exec {lock_fd}>&-
+	if [ "${st[0]}" != 0 ] || [ "${st[2]}" != 0 ]; then
+		docker rmi "$img" > /dev/null 2>&1
+		log ERROR "revision $rev: cannot import bsp/$file into docker"
+		return 1
+	fi
+	if [ "$got" != "$sha" ]; then
+		docker rmi "$img" > /dev/null 2>&1
+		log ERROR "revision $rev: bsp/$file sha256 is $got, state says $sha"
+		return 1
+	fi
+	return 0
+}
+
+# Remove this instance's TAG-<sha> tags but $@
+prune_tags() {
+	local t keep k
+	while IFS= read -r t; do
+		[[ "${t#"$REPO:$tag-"}" =~ ^[0-9a-f]{64}$ ]] && [ "$t" != "${t#"$REPO:$tag-"}" ] || continue
+		keep=false
+		for k in "$@"; do [ "$t" = "$k" ] && keep=true; done
+		[ "$keep" = true ] && continue
+		log INFO "removing unused image $t"
+		docker rmi "$t" > /dev/null 2>&1
+	done < <(docker images --format '{{.Repository}}:{{.Tag}}' "$REPO")
+}
+
+stop_requested() { [ -e "$dir/stop" ]; }
+
+# On TERM/INT: do not boot again and power the running boot off
+on_signal() {
+	touch "$dir/stop"
+	log INFO "stop requested, powering off $ctr"
+	docker exec "$ctr" pvcontrol cmd poweroff "pv-appengine-boot: stop" > /dev/null 2>&1 &
+}
+
+# Run boot of revision $1 from image $2 until it ends; repeats docker run on 125
+run_boot() {
+	local rev="$1" img="$2" rc backoff=1 pid
+	while true; do
+		docker rm -f "$ctr" > /dev/null 2>&1
+		if [ -n "$prefix" ]; then
+			docker run --rm --name "$ctr" "${BOOT_ARGS[@]}" "${docker_args[@]}" \
+				-v "$storage":"$CTR_STORAGE" "$img" /usr/bin/pv-appengine -r "$rev" "${pv_args[@]}" \
+				> >(while IFS= read -r l; do printf '[%s] %s\n' "$prefix" "${l#"[pantavisor] "}"; done >> "$log_file") 2>&1 &
+		else
+			docker run --rm --name "$ctr" "${BOOT_ARGS[@]}" "${docker_args[@]}" \
+				-v "$storage":"$CTR_STORAGE" "$img" /usr/bin/pv-appengine -r "$rev" "${pv_args[@]}" \
+				>> "$log_file" 2>&1 &
+		fi
+		pid=$!
+		# a trap interrupts wait before docker run is gone
+		while :; do
+			wait "$pid"
+			rc=$?
+			kill -0 "$pid" 2> /dev/null || break
+		done
+		[ "$rc" = 125 ] || return "$rc"
+		stop_requested && return 3
+		log WARN "docker run failed (125), retrying in ${backoff}s"
+		sleep "$backoff"
+		[ "$backoff" -lt 30 ] && backoff=$((backoff * 2))
+	done
+}
+
+cmd_run() {
+	local lock_fd state rev try trying booting_try img f sha rc kind
+	mkdir -p "$dir" || exit 1
+	case "$storage" in */*) mkdir -p "$storage" || exit 1 ;; esac
+	: >> "$log_file" || exit 1
+	exec {lock_fd}> "$dir/lock" || exit 1
+	if ! flock -n "$lock_fd"; then
+		log ERROR "$name is already booted by pid $(cat "$dir/pid" 2> /dev/null)"
+		exit 1
+	fi
+	echo $$ > "$dir/pid"
+	rm -f "$dir/stop"
+	trap on_signal TERM INT
+	state=$(mktemp -d)
+	trap 'rm -rf "$state" "$dir/pid"' EXIT
+
+	while ! stop_requested; do
+		if ! docker image inspect "$image" > /dev/null 2>&1; then
+			log ERROR "first boot image $image is missing; load it again with install-docker"
+			exit 1
+		fi
+		if ! read_boot_state "$state" || [ ! -f "$state/boot/uboot.txt" ]; then
+			log INFO "first boot: seeding storage"
+			if ! docker run --rm --name "$ctr" --entrypoint /usr/bin/pv-appengine "${BOOT_ARGS[@]}" "${docker_args[@]}" \
+				-v "$storage":"$CTR_STORAGE" "$image" -s >> "$log_file" 2>&1 \
+				|| ! read_boot_state "$state"; then
+				log ERROR "cannot seed storage $storage"
+				exit 1
+			fi
+		fi
+		rev=$(env_get "$state/boot/uboot.txt" pv_rev)
+		try=$(env_get "$state/boot/uboot.txt" pv_try)
+		trying=$(env_get "$state/boot/uboot.txt" pv_trying)
+		booting_try=false
+		if [ -n "$try" ] && [ "$try" != "$trying" ]; then
+			if ! write_trying "$try"; then
+				log ERROR "cannot write pv_trying=$try"
+				exit 1
+			fi
+			booting_try=true
+			rev="$try"
+		elif [ -n "$try" ]; then
+			log WARN "revision $try did not commit, booting $rev"
+		fi
+
+		img=$(image_of "$state/trails/$rev/.pvr/json")
+		read -r f sha < <(rootfs_of "$state/trails/$rev/.pvr/json")
+		if [ -n "$f" ] && ! docker image inspect "$img" > /dev/null 2>&1 \
+			&& ! import_image "$img" "$rev" "$f" "$sha"; then
+			[ "$booting_try" = true ] && continue
+			exit 1
+		fi
+
+		prune_tags "$(image_of "$state/trails/$(env_get "$state/boot/uboot.txt" pv_rev)/.pvr/json")" \
+			${try:+"$(image_of "$state/trails/$try/.pvr/json")"}
+
+		stop_requested && break
+		kind=committed
+		[ "$booting_try" = true ] && kind=try
+		log INFO "booting $kind revision $rev from $img"
+		run_boot "$rev" "$img"
+		rc=$?
+		case "$rc" in
+			4) log INFO "reboot" ;;
+			3) log INFO "poweroff"; break ;;
+			*)
+				if stop_requested; then
+					break
+				elif [ "$rc" -ge 128 ]; then
+					log WARN "pantavisor killed by signal $((rc - 128)), rebooting"
+				elif [ "$booting_try" = true ]; then
+					log WARN "try revision $rev exited with $rc, falling back"
+				else
+					log ERROR "revision $rev exited with $rc"
+					exit 1
+				fi
+				;;
+		esac
+	done
+	log INFO "$name stopped"
+	exit 0
+}
+
+# Loop pid if the loop of $dir is alive
+loop_pid() {
+	local fd
+	[ -e "$dir/lock" ] || return 1
+	exec {fd}< "$dir/lock"
+	if flock -n "$fd"; then
+		exec {fd}<&-
+		return 1
+	fi
+	exec {fd}<&-
+	cat "$dir/pid" 2> /dev/null
+}
+
+cmd_status() {
+	if loop_pid > /dev/null; then echo running; else echo stopped; fi
+}
+
+cmd_stop() {
+	local pid t=0
+	if ! pid=$(loop_pid); then
+		docker rm -f "$ctr" > /dev/null 2>&1
+		return 0
+	fi
+	touch "$dir/stop"
+	docker exec "$ctr" pvcontrol cmd poweroff "pv-appengine-boot: stop" > /dev/null 2>&1
+	while loop_pid > /dev/null && [ "$t" -lt "$grace" ]; do
+		sleep 1
+		t=$((t + 1))
+	done
+	if loop_pid > /dev/null; then
+		log WARN "$name did not power off in ${grace}s, killing it"
+		[ -n "$pid" ] && kill -KILL "$pid" 2> /dev/null
+	fi
+	docker rm -f "$ctr" > /dev/null 2>&1
+	return 0
+}
+
+[ $# -gt 0 ] || { usage >&2; exit 1; }
+command="$1"
+shift
+case "$command" in
+	-h|--help) usage; exit 0 ;;
+	docker-args) printf '%s\n' "${BOOT_ARGS[@]}"; exit 0 ;;
+	run|stop|status|rmi) ;;
+	*) echo "unknown command: $command" >&2; usage >&2; exit 1 ;;
+esac
+
+dir= storage= ctr= image="$REPO:latest" tag= log_file= prefix= grace=60
+pv_args=()
+docker_args=()
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-d) dir="$2"; shift 2 ;;
+		-s) storage="$2"; shift 2 ;;
+		-c) ctr="$2"; shift 2 ;;
+		-i) image="$2"; shift 2 ;;
+		-t) tag="$2"; shift 2 ;;
+		-l) log_file="$2"; shift 2 ;;
+		-P) prefix="$2"; shift 2 ;;
+		-a) pv_args+=("$2"); shift 2 ;;
+		-g) grace="$2"; shift 2 ;;
+		-h|--help) usage; exit 0 ;;
+		--) shift; docker_args=("$@"); break ;;
+		-*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+		*) name="$1"; shift ;;
+	esac
+done
+if [ -z "$name" ]; then
+	echo "missing NAME" >&2
+	usage >&2
+	exit 1
+fi
+
+dir="${dir:-$STATE_ROOT/$name}"
+storage="${storage:-$dir/storage}"
+ctr="${ctr:-$name}"
+tag="${tag:-$USER-$name}"
+
+case "$command" in
+	run) log_file="${log_file:-$dir/console.log}"; cmd_run ;;
+	stop) cmd_stop ;;
+	status) cmd_status ;;
+	rmi) prune_tags ;;
+esac
