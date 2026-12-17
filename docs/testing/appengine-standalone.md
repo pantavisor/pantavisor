@@ -23,7 +23,9 @@ you already have, and is thrown away just as fast:
 ## What runs in it
 
 The `pantavisor-appengine` image holds the `pantavisor` binary, `pvtx`, LXC and valgrind,
-plus `pv-appengine`, the container entrypoint, acting as the bootloader.
+plus `pv-appengine`, the container entrypoint, which boots Pantavisor once. The bootloader
+is `pv-appengine-boot`, on the host. It runs one container per boot, from the image of the
+revision it boots. See [containerised appengine](../overview/init-mode.md#containerised-appengine).
 
 The factory revision is deployed on first boot from the image: a `bsp` and the `pvr-sdk`
 container, which serves the `pvr` endpoint.
@@ -40,14 +42,15 @@ over is anything board-specific, listed below:
 
 | Device part | On a board | In appengine |
 |---|---|---|
-| Bootloader | Picks `pv_rev` or `pv_try` envs | `pv-appengine` directly reads `storage/boot/uboot.txt` |
+| Bootloader | Picks `pv_rev` or `pv_try` envs | `pv-appengine-boot`, on the host. It reads `storage/boot/uboot.txt` |
+| Pantavisor | the initrd in the revision `bsp` | the image named by the revision `bsp`, or the first boot image |
 | Kernel, modules, firmware | from the revision `bsp` | from the host |
 | Drivers | modules declared by the `bsp` | from the the host |
-| PID 1 | Pantavisor | `pv-appengine`, which runs Pantavisor as its child |
+| PID 1 | Pantavisor | `pv-appengine`, which runs Pantavisor once as its child |
 | Storage | a partition Pantavisor mounts | a host directory bind-mounted at `/var/pantavisor/storage` |
-| Reboot | `reboot()` | Pantavisor exits and `pv-appengine` relaunches it after 5 s |
-| Power off | `reboot()` with power off | Pantavisor exits and the container stops |
-| Crash | kernel panic, then reset | `pv-appengine` relaunches Pantavisor or stops the container depending on exit code |
+| Reboot | `reboot()` | the container exits with 4 and `pv-appengine-boot` boots a new one, same name |
+| Power off | `reboot()` with power off | the container exits with 3 and `pv-appengine-boot` stops |
+| Crash | kernel panic, then reset | killed by a signal: boot again; other exit: boot again during a try, stop otherwise |
 | Boot config | config file, kernel env and cmdline | config file plus container env |
 | Watchdog | per board | disabled |
 | secureboot | per board | disabled by default |
@@ -59,11 +62,11 @@ described in [init mode](../overview/init-mode.md#containerised-appengine).
 
 ## How a standalone instance is built
 
-`run.docker.sh` runs one `pantavisor-appengine` container per instance, the same image
+`run.docker.sh` runs one `pv-appengine-boot` loop per instance, from the same image
 the [pvtest pool](pvtest-harness.md#topology) uses, booted from a setup json with the
 same format the `test.json` so they are inter-exchangable:
 
-- The setup json `config.env` becomes the container env.
+- The setup json `config.env` becomes the env of every boot's container.
 - The `containers.tarballs` are staged into `seed/` and installed on top of the factory
   revision as `locals/<name>`, which boots already DONE.
 - The setup json `config.usrmeta` is saved once the instance is ready.
@@ -76,8 +79,11 @@ You reach Pantavisor in two ways: `run.docker.sh` commands through `docker exec`
 ```
  HOST (x86_64 or arm64)
  ┌────────────────────────────────────────────────────────────────────────┐
- │  run.docker.sh (one container per instance, no tester, no slot pool)   │
+ │  run.docker.sh (one boot loop per instance, no tester, no slot pool)   │
  │                                                                        │
+ │  pv-appengine-boot <name>   one container per boot, same name          │
+ │   │ docker run (attached)                                              │
+ │   ▼                                                                    │
  │  ┌────────────────────┐         ┌──────────────────────────┐           │
  │  │  you, on the host  │──HTTP──►│  pantavisor-appengine    │           │
  │  │  pvr               │ :12368  │  pv-appengine (PID1)     │           │
@@ -85,10 +91,10 @@ You reach Pantavisor in two ways: `run.docker.sh` commands through `docker exec`
  │  │  run.docker.sh     │─docker─►│     ├─ pvr-sdk (LXC)     │           │
  │  │  exec / attach     │  exec   │     └─ sshd              │           │
  │  └────────────────────┘         └─────┬──────────────┬─────┘           │
- │                       docker logs -f  │              │ bind mounts     │
+ │                      console, appended│              │ bind mounts     │
  │                                       ▼              ▼                 │
  │          ~/.local/share/pvtest/instances/<name>/                       │
- │            console.log    storage/    seed/    setup.json              │
+ │            console.log    storage/    seed/    boot/    instance.json  │
  │                                                                        │
  │  host kernel: modules, /dev/kmsg, /dev/hwrng, loop devices, cgroups    │
  └────────────────────────────────────────────────────────────────────────┘
@@ -98,22 +104,26 @@ You reach Pantavisor in two ways: `run.docker.sh` commands through `docker exec`
 
 | Command | Does | Undone by |
 |---|---|---|
-| `up <json>` | creates the container and the workdir, stages the tarballs and boots `locals/<name>` | `down` |
-| `start <name>` | boots the existing container again, on the storage it left behind | `stop` |
-| `set-net <name> host\|bridge` | recreates the container on the host network or the bridge, on the same storage; see [host network](standalone.md#host-network) | `set-net <name> bridge\|host` |
+| `up <json>` | creates the workdir, stages the tarballs and starts the boot loop on `locals/<name>` | `down` |
+| `start <name>` | starts the boot loop again, on the storage it left behind | `stop` |
+| `stop <name>` | powers Pantavisor off and ends the boot loop | `start` |
+| `set-net <name> host\|bridge` | boots again on the host network or the bridge, on the same storage; see [host network](standalone.md#host-network) | `set-net <name> bridge\|host` |
+| `boot <name>` | runs the boot loop in the foreground, for systemd | stopping the service |
 
 ## The instance workdir
 
-The default follows `$XDG_DATA_HOME`. Overridable by `PVTEST_INSTANCES_DIR` and
-ignored with `-w`.
+The default follows `$XDG_DATA_HOME`. Overridable by `PVTEST_INSTANCES_DIR`. With `-w`,
+the workdir is elsewhere and `<name>` in the instances dir links to it.
 
 ```
 ~/.local/share/pvtest/instances/<name>/
-  setup.json    <- the setup json given to up
-  seed/         <- the staged tarballs, mounted read-only
-  storage/      <- Pantavisor storage, filetree logs under storage/logs/
-  console.log   <- console of every boot, appended
-  valgrind/     <- valgrind output, with up -V
+  setup.json     <- the setup json given to up
+  instance.json  <- the boot settings: env, ports, network, CDI, loop slot
+  seed/          <- the staged tarballs, mounted read-only
+  storage/       <- Pantavisor storage, filetree logs under storage/logs/
+  boot/          <- boot loop lock, pid and stop file
+  console.log    <- console of every boot, appended
+  valgrind/      <- valgrind output, with up -V
 ```
 
 ## Where the Code Lives
@@ -123,4 +133,5 @@ ignored with `-w`.
 | `pvtest/host/run.docker.sh` | boots, drives and removes the instances |
 | `pvtest/host/templates/run.docker.json` | setup json template |
 | `pvtest/host/host-docker` | host-only docker helpers shared with `test.docker.sh` |
-| `appengine/` | the `pv-appengine` entrypoint and the appengine base config |
+| `appengine/pv-appengine-boot` | the host bootloader, also in the image at `/usr/bin` |
+| `appengine/` | the `pv-appengine` entrypoint, the `appengine-rootfs-check` hook and the appengine base config |

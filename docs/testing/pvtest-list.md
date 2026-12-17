@@ -35,6 +35,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 |------|-------------|------|
 | `local/lifecycle/reboot-nonreboot-rollback` | Reboot, non-reboot and rollback updates | ✓ |
 | `local/lifecycle/seq-non-reboot-updates` | Sequential non-reboot updates | ✓ |
+| `local/lifecycle/appengine-bsp-update` | App Engine update to a BSP carrying its rootfs, refused broken rootfs and back | |
 | `local/lifecycle/power-loss-during-update` | Power Loss During Update | |
 | `local/lifecycle/shared-object-restart-policies` | Shared object update with distinct restart policies | |
 | `local/lifecycle/auto-recovery-restart` | Auto-recovery restart on failure | |

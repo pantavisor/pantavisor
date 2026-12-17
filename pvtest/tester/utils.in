@@ -63,6 +63,9 @@ pv_fetch_file() {
 # SIGTERM to provoke a Valgrind-friendly lenient shutdown
 pv_crash() { pv_exec killall pantavisor; }
 
+# Kill pantavisor with SIGKILL: a crash it cannot handle, unlike pv_crash
+pv_kill() { pv_exec killall -9 pantavisor; }
+
 # Capture what the target writes to /dev/console (console alerts, see wall.c).
 #
 # A FIFO works where a plain file would not: pv_wall opens the console

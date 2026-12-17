@@ -19,7 +19,8 @@ see [the standalone appengine](appengine-standalone.md).
 ./run.docker.sh logs demo                                # print the console log
 ./run.docker.sh stop demo                                # power off, keep storage
 ./run.docker.sh start demo -d                            # boot it again as a daemon
-./run.docker.sh down demo                                # remove the container and its workdir
+./run.docker.sh wait demo -t 300                         # wait for the running revision to be DONE
+./run.docker.sh down demo                                # remove the instance, its images and its workdir
 ```
 
 Without `-d`, `up` and `start` show the console until Ctrl-C, which powers the instance
@@ -126,8 +127,8 @@ set up by IPAM from the revision, not from these keys, so it is still created on
 
 ### Moving an existing instance
 
-A docker container cannot change its network, so `set-net` powers the instance off,
-removes the container and creates it again on the same workdir. The storage, so the
+A docker container cannot change its network, so `set-net` powers the instance off and
+boots it again on the other network, on the same workdir. The storage, so the
 revision and everything installed, stays; so do the loop slot, the boot config
 (`-e`) and `--cdi`/`--nvidia`. It never removes the workdir, unlike `down`.
 

@@ -4,23 +4,28 @@ set -e
 
 if [ "${VERBOSE:-false}" = "true" ]; then set -x; fi
 
-interrupt='false'
 manual='false'
+seed_only='false'
+boot_rev=
 valgrind="${VALGRIND:-false}"
+
+STORAGE=@PV_INSTALL_FULL_STORAGEDIR@
+BOOT_ENV="$STORAGE/boot/uboot.txt"
 
 pvtest_log() { local level=$1; shift; printf '[pvtest] %s %s -- [pv-appengine]: %s\n' "$(date +%s)" "$level" "$*"; }
 
 usage() {
 	echo "Usage: $0 [options]"
-	echo "Run Pantavisor in an existing OS"
+	echo "Boot Pantavisor once in this container"
 	echo "options:"
 	echo "       -h         show help"
-	echo "       -i         interrupt auto reboot and wait for user confirmation"
+	echo "       -r REV     revision to boot (default: pv_rev from uboot.txt)"
+	echo "       -s         seed storage on first boot, then exit"
 	echo "       -m         drop to shell without starting Pantavisor (manual mode)"
 	echo "       -c CMDLINE additional cmdline arguments (incl. legacy configs)"
 	echo "       -e ENVS envs to set (incl. new config format)"
 	echo "       -V         run with valgrind"
-	echo "       -d SECS    restart delay in seconds (default: 5)"
+	echo "exit: 4 reboot, 3 poweroff or stopped, 128+N killed by signal N, 1 error"
 }
 
 cleanup_cgroup() {
@@ -60,7 +65,7 @@ mark_rev_factory() {
 	chmod 644 "$dir/.pv/done" "$dir/.pv/progress"
 }
 
-init_storage() {
+setup_boot() {
 	local i end bf
 
 	if [ -e /dev/loop-control ]; then
@@ -116,6 +121,11 @@ init_storage() {
 		pvtest_log WARN "@PV_INSTALL_FULL_STORAGEDIR@ is not a mountpoint. Automatic installation might fail."
 	fi
 
+	seed_storage
+}
+
+# First boot only: storage skeleton, factory revision and boot state
+seed_storage() {
 	if ! [ -f @PV_INSTALL_FULL_STORAGEDIR@/.created ]; then
 		pvtest_log DEBUG "first boot: initialising storage skeleton"
 		cp -a @PV_INSTALL_FULL_SKELDIR@/* @PV_INSTALL_FULL_STORAGEDIR@/ || true
@@ -152,124 +162,97 @@ remount_proc_sys_net() {
 		|| pvtest_log WARN "cannot make /proc/sys/net writable; network pool containers may fail to start"
 }
 
-exec_run() {
-	init_storage
-
-	remount_proc_sys_net
-
-	cleanup_cgroup
-
-	pv_trying=""
-	shutdown=0
-	restart_delay="${restart_delay:-5}"
-	# forward SIGINT/SIGTERM to the pantavisor child
-	_do_shutdown() {
-		shutdown=1
-		pvtest_log INFO "received $1, shutting down pantavisor ..."
-		local _pv
-		_pv=$(ps | awk '$4 == "@CMAKE_INSTALL_FULL_BINDIR@/pantavisor" {print $1; exit}')
-		[ -n "$_pv" ] && kill "$_pv" 2>/dev/null || true
-	}
-	trap '_do_shutdown SIGINT'  SIGINT
-	trap '_do_shutdown SIGTERM' TERM
-	trap 'cleanup_cgroup' EXIT
-
-	while [ "$shutdown" -eq 0 ]; do
-		boot_env="@PV_INSTALL_FULL_STORAGEDIR@/boot/uboot.txt"
-		revs=$(tr '\0' '\n' < "$boot_env")
-		pv_rev=`echo "$revs" | sed -n 's/^pv_rev=//p' | head -n1`
-		pv_try=`echo "$revs" | sed -n 's/^pv_try=//p' | head -n1`
-
-		# pantavisor clears pv_trying to ask for the same try again (devmode)
-		if echo "$revs" | grep -q '^pv_trying='; then
-			pv_trying=""
-			{ echo "$revs" | grep -v '^pv_trying=' | tr '\n' '\0'; printf '\0'; } \
-				> "$boot_env.tmp" || true
-			cat "$boot_env.tmp" > "$boot_env"
-			rm -f "$boot_env.tmp"
-		fi
-
-		if [ -n "$pv_try" ]; then
-			if [ -n "$pv_trying" ] && [ "$pv_trying" = "$pv_try" ]; then
-				pv_trying=""
-			else
-				pv_trying="$pv_try"
-				pv_rev="$pv_try"
-			fi
-		fi
-
-		pvtest_log INFO "launching pantavisor rev=$pv_rev${pv_try:+ (try=$pv_try)}"
-		set +e
-		if ! grep -q "cgroup2" /proc/mounts | grep -q "/sys/fs/cgroup"; then
-			if [ -z "$(ls -A /sys/fs/cgroup 2>/dev/null)" ]; then
-				mount -t cgroup2 none /sys/fs/cgroup || true
-			fi
-		fi
-		mkdir -p /sys/fs/cgroup/pantavisor
-		echo 1 > /sys/fs/cgroup/pantavisor/cgroup.procs || true
-		echo 0 > /sys/fs/cgroup/pantavisor/cgroup.procs
-		mount -t cgroup2 none /sys/fs/cgroup || true
-		mkdir -p /storage
-		mount --bind @PV_INSTALL_FULL_STORAGEDIR@ /storage || true
-		mkdir -p /volumes @CMAKE_INSTALL_RUNSTATEDIR@/pv/volumes
-		mount --bind @CMAKE_INSTALL_RUNSTATEDIR@/pv/volumes /volumes || true
-		if [ "$valgrind" = "true" ]; then
-			mkdir -p /tmp/valgrind
-			eval $envs valgrind --tool=memcheck --leak-check=full --show-leak-kinds=all --track-fds=yes --log-file=/tmp/valgrind/valgrind.log.%p \
-				@CMAKE_INSTALL_FULL_BINDIR@/pantavisor --config @CMAKE_INSTALL_FULL_SYSCONFDIR@/pantavisor-appengine.config --cmdline \"pv_rev=$pv_rev pv_try=$pv_try $cmdline\"
-		else
-			eval $envs @CMAKE_INSTALL_FULL_BINDIR@/pantavisor --config @CMAKE_INSTALL_FULL_SYSCONFDIR@/pantavisor-appengine.config --cmdline \"pv_rev=$pv_rev pv_try=$pv_try $cmdline\"
-		fi
-		_pv_exit=$?
-		umount -l /volumes || true
-		umount -l /storage || true
-		cleanup_cgroup
-		pvtest_log DEBUG "pantavisor exited"
-
-		set -e
-		if [ "$shutdown" -eq 1 ] || [ "$_pv_exit" -eq 3 ]; then
-			# Intentional stops — leave the loop so the container exits
-			break
-		fi
-		if [ "$_pv_exit" -ge 128 ]; then
-			pvtest_log WARN "pantavisor crashed (signal $((_pv_exit - 128))); rebooting device..."
-		elif [ "$_pv_exit" -ne 0 ]; then
-			# fail fast: anything else non-zero is a broken build, not a reboot
-			break
-		fi
-		if [ "$interrupt" = 'true' ]; then
-			# let's consume all buffered input first
-			while read -d "" -t 0.01; do
-				:
-			done
-			# wait for user input or continue
-			if read -t 5 -p "$(pvtest_log INFO "Will restart Pantavisor in 5 sec. Press ENTER to abort")"; then
-				pvtest_log INFO "Exiting..."
-				break
-			fi
-		fi
-		if [ "$restart_delay" -gt 0 ] 2>/dev/null; then
-			pvtest_log DEBUG "restarting in $restart_delay seconds..."
-			sleep "$restart_delay" || true
-		fi
-	done
-
-	pvtest_log INFO "Pantavisor stopped"
-
-	if [ -d @PV_INSTALL_FULL_STORAGEDIR@-ovl ]; then
-		umount @PV_INSTALL_FULL_STORAGEDIR@
-	fi
-
-	cleanup_cgroup
+# Value of key $1 in uboot.txt, matched exactly
+boot_env_get() {
+	tr '\0' '\n' < "$BOOT_ENV" 2>/dev/null | sed -n "s/^$1=//p" | head -n1
 }
+
+mount_boot() {
+	if ! grep -q "cgroup2" /proc/mounts | grep -q "/sys/fs/cgroup"; then
+		if [ -z "$(ls -A /sys/fs/cgroup 2>/dev/null)" ]; then
+			mount -t cgroup2 none /sys/fs/cgroup || true
+		fi
+	fi
+	mkdir -p /sys/fs/cgroup/pantavisor
+	echo 1 > /sys/fs/cgroup/pantavisor/cgroup.procs || true
+	echo 0 > /sys/fs/cgroup/pantavisor/cgroup.procs
+	mount -t cgroup2 none /sys/fs/cgroup || true
+	mkdir -p /storage
+	mount --bind "$STORAGE" /storage || true
+	mkdir -p /volumes @CMAKE_INSTALL_RUNSTATEDIR@/pv/volumes
+	mount --bind @CMAKE_INSTALL_RUNSTATEDIR@/pv/volumes /volumes || true
+}
+
+umount_boot() {
+	umount -l /volumes || true
+	umount -l /storage || true
+	cleanup_cgroup
+	if [ -d "$STORAGE-ovl" ]; then
+		umount "$STORAGE" || true
+	fi
+}
+
+# Exit code for the host: 4 reboot, 3 poweroff, 128+N signal, 1 anything else
+map_exit() {
+	case "$1" in
+		0) echo 4 ;;
+		3) echo 3 ;;
+		*) [ "$1" -ge 128 ] && echo "$1" || echo 1 ;;
+	esac
+}
+
+exec_run() {
+	setup_boot
+	remount_proc_sys_net
+	cleanup_cgroup
+
+	local pv_rev pv_try pv_pid pv_exit stopped=0
+	pv_rev="${boot_rev:-$(boot_env_get pv_rev)}"
+	pv_try=$(boot_env_get pv_try)
+
+	# poweroff pantavisor (SIGINT) and leave with 3 once it is gone
+	trap 'stopped=1; pvtest_log INFO "stopping pantavisor ..."; kill -INT "$pv_pid" 2>/dev/null || true' INT TERM
+
+	pvtest_log INFO "launching pantavisor rev=$pv_rev${pv_try:+ (try=$pv_try)}"
+	set +e
+	mount_boot
+	local pv_cmd="@CMAKE_INSTALL_FULL_BINDIR@/pantavisor --config @CMAKE_INSTALL_FULL_SYSCONFDIR@/pantavisor-appengine.config --cmdline \"pv_rev=$pv_rev pv_try=$pv_try $cmdline\""
+	if [ "$valgrind" = "true" ]; then
+		mkdir -p /tmp/valgrind
+		pv_cmd="valgrind --tool=memcheck --leak-check=full --show-leak-kinds=all --track-fds=yes --log-file=/tmp/valgrind/valgrind.log.%p $pv_cmd"
+	fi
+	eval "$envs $pv_cmd &"
+	pv_pid=$!
+	# a trap interrupts wait before pantavisor is gone
+	while :; do
+		wait "$pv_pid"
+		pv_exit=$?
+		kill -0 "$pv_pid" 2>/dev/null || break
+	done
+	trap - INT TERM
+	umount_boot
+
+	if [ "$stopped" -eq 1 ]; then
+		pvtest_log INFO "Pantavisor stopped"
+		exit 3
+	fi
+	[ "$pv_exit" -ge 128 ] && pvtest_log WARN "pantavisor killed by signal $((pv_exit - 128))"
+	pvtest_log INFO "pantavisor exited ($pv_exit)"
+	exit "$(map_exit "$pv_exit")"
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-h)
 		usage
 		exit 0
 		;;
-	-i)
-		interrupt='true'
+	-r)
+		shift
+		boot_rev="$1"
+		;;
+	-s)
+		seed_only='true'
 		;;
 	-c)
 		shift
@@ -285,10 +268,6 @@ while [ $# -gt 0 ]; do
 	-m)
 		manual='true'
 		;;
-	-d)
-		shift
-		restart_delay="$1"
-		;;
 	*)
 		break
 		;;
@@ -296,16 +275,23 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+if [ "$seed_only" = "true" ]; then
+	seed_storage
+	exit 0
+fi
+
 if [ "$manual" = "true" ]; then
-	init_storage
+	setup_boot
 	mkdir -p /storage
-	mount --bind @PV_INSTALL_FULL_STORAGEDIR@ /storage 2>/dev/null || true
+	mount --bind "$STORAGE" /storage 2>/dev/null || true
 	echo ""
 	echo "Welcome to Pantavisor appengine!"
 	echo ""
 	echo "Pantavisor is not running. You are in the appengine container shell."
-	echo "To run Pantavisor with stdout logs:"
-	echo "pv-appengine -i -e \"PV_LOG_SERVER_OUTPUTS=filetree,stdout_direct\""
+	echo "To boot Pantavisor once with stdout logs:"
+	echo "pv-appengine -e \"PV_LOG_SERVER_OUTPUTS=filetree,stdout_direct\""
+	echo "Reboots, updates and rollbacks need the host bootloader, pv-appengine-boot:"
+	echo "docker run --rm --entrypoint cat pantavisor-appengine:latest /usr/bin/pv-appengine-boot > pv-appengine-boot"
 	echo ""
 	exec bash
 fi

@@ -38,6 +38,8 @@ usage() {
 	echo "                        Move the instance to the host network or back to"
 	echo "                        the bridge, keeping its storage and revision"
 	echo "  down <name>           Remove the instance and its storage"
+	echo "  wait <name> [-t SECS] Wait for the running revision to be DONE"
+	echo "  boot <name>           Run the boot loop in the foreground (systemd ExecStart)"
 	echo ""
 	echo "Arguments for 'up' command:"
 	echo "  -d, --detach          Run in background, return once ready"
@@ -63,9 +65,33 @@ usage() {
 
 _ctr() { printf 'pantavisor-appengine-%s-i-%s' "$USER" "$1"; }
 
-_label() { docker inspect -f "{{index .Config.Labels \"$2\"}}" "$(_ctr "$1")" 2>/dev/null; }
+# Revision image tag prefix of instance $1
+_tag() { printf '%s-i-%s' "$USER" "$1"; }
 
-_status() { docker inspect -f '{{.State.Status}}' "$(_ctr "$1")" 2>/dev/null; }
+# Work dir of instance $1: $PVTEST_INSTANCES_DIR/NAME, or the dir it links to
+_work() {
+	local w
+	w=$(readlink -f "$PVTEST_INSTANCES_DIR/$1" 2>/dev/null) || return 1
+	[ -f "$w/instance.json" ] && printf '%s' "$w"
+}
+
+# Saved setting $2 of instance $1 (as jq path, e.g. .net)
+_label() { jq -r "$2 // empty" "$(_work "$1")/instance.json" 2>/dev/null; }
+
+_boot() { "$PV_APPENGINE_BOOT" "$1" -d "$work/boot" -c "$(_ctr "$2")" "${@:3}" "$2"; }
+
+_ctr_status() { docker inspect -f '{{.State.Status}}' "$(_ctr "$1")" 2>/dev/null; }
+
+# running, booting (loop alive, no container yet) or stopped
+_status() {
+	local work
+	work=$(_work "$1") || return 0
+	if [ "$(_boot status "$1")" = running ]; then
+		[ "$(_ctr_status "$1")" = running ] && echo running || echo booting
+	else
+		echo stopped
+	fi
+}
 
 # Print CDI spec $1 as JSON (YAML needs python3 with PyYAML)
 _cdi_json() {
@@ -150,7 +176,7 @@ _cdi_prepare() {
 }
 
 _ip() {
-	if [ "$(_label "$1" pvtest.net)" = host ]; then
+	if [ "$(_label "$1" .net)" = host ]; then
 		echo 127.0.0.1
 		return
 	fi
@@ -164,19 +190,21 @@ _need_instance() {
 		usage
 		exit 1
 	fi
-	if [ -z "$(_status "$1")" ]; then
+	if ! work=$(_work "$1"); then
 		pvtest_log ERROR "no instance '$1' (see: $0 ls)"
 		exit 1
 	fi
-	work=$(_label "$1" pvtest.work)
 }
 
-# Lowest loop slot index not used by any instance on this host, any user
+# Loop slots of all instances on this host, any user: one file per slot naming its work dir
+_LOOP_SLOTS=/tmp/pv_appengine.instance.slots
+
+# Reserve the lowest free loop slot for work dir $1; call under the instance lock
 _loop_index() {
-	local used i=0
-	used=$(docker ps -aq --filter label=pvtest.loopidx \
-		| xargs -r docker inspect -f '{{index .Config.Labels "pvtest.loopidx"}}' 2>/dev/null)
-	while printf '%s\n' $used | grep -qx "$i"; do i=$((i + 1)); done
+	local i=0
+	[ -d "$_LOOP_SLOTS" ] || mkdir -m 1777 -p "$_LOOP_SLOTS" || return 1
+	while [ -e "$_LOOP_SLOTS/$i" ]; do i=$((i + 1)); done
+	printf '%s\n' "$1" > "$_LOOP_SLOTS/$i" || return 1
 	printf '%s' "$i"
 }
 
@@ -201,27 +229,10 @@ _resolve_tarball() {
 	return 1
 }
 
-# Start the detached console follower of instance $1, appending to its console.log
-_follow() {
-	local name="$1" since
-	_unfollow "$name"
-	since=$(docker inspect -f '{{.State.StartedAt}}' "$(_ctr "$name")")
-	setsid -f sh -c 'echo $$ > "$1/.console.pid"; exec docker logs -f --since "$2" "$3" >> "$1/console.log" 2>&1' \
-		_ "$work" "$since" "$(_ctr "$name")" < /dev/null > /dev/null 2>&1
-	local i=0
-	while [ ! -s "$work/.console.pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-}
-
-_unfollow() {
-	[ -f "$work/.console.pid" ] || return 0
-	kill "$(cat "$work/.console.pid")" 2>/dev/null || true
-	rm -f "$work/.console.pid"
-}
-
-# Follow console.log of instance $1 until its container stops (or Ctrl-C)
+# Follow console.log of instance $1 until its boot loop ends (or Ctrl-C)
 _tail() {
 	local pid
-	pid=$(cat "$work/.console.pid" 2>/dev/null)
+	pid=$(cat "$work/boot/pid" 2>/dev/null)
 	tail -n +1 -f ${pid:+--pid="$pid"} "$work/console.log"
 }
 
@@ -230,7 +241,7 @@ _wait_ready() {
 	local name="$1" want="$2" timeout="$3" ctr rev st t=0
 	ctr=$(_ctr "$name")
 	while [ "$t" -lt "$timeout" ]; do
-		if [ "$(_status "$name")" != running ]; then
+		if [ "$(_status "$name")" = stopped ]; then
 			pvtest_log ERROR "$name stopped while booting (see $work/console.log)"
 			return 1
 		fi
@@ -262,19 +273,12 @@ _ready_msg() {
 	pvtest_log INFO "  pvr:     http://${ip:-<ip>}:12368/cgi-bin/pvr"
 }
 
-_poweroff() {
-	local name="$1" t=0
-	[ "$(_status "$name")" = running ] || return 0
-	docker exec "$(_ctr "$name")" pvcontrol cmd poweroff "run.docker.sh: stop" > /dev/null 2>&1 || true
-	while [ "$(_status "$name")" = running ] && [ "$t" -lt 30 ]; do sleep 1; t=$((t + 1)); done
-	[ "$(_status "$name")" = running ] && docker stop --time 5 "$(_ctr "$name")" > /dev/null 2>&1
-	return 0
-}
+_poweroff() { _boot stop "$1" -g 60; }
 
 # Attached mode: show the console until the instance stops; Ctrl-C powers it off
 _attached() {
 	local name="$1" want="$2" timeout="$3" usrmeta="$4" tail_pid
-	trap 'trap - INT TERM; pvtest_log INFO "stopping $name ..."; _poweroff "$name"; _unfollow "$name"; kill $tail_pid 2>/dev/null; exit 130' INT TERM
+	trap 'trap - INT TERM; pvtest_log INFO "stopping $name ..."; _poweroff "$name"; kill $tail_pid 2>/dev/null; exit 130' INT TERM
 	_tail &
 	tail_pid=$!
 	if _wait_ready "$name" "$want" "$timeout"; then
@@ -283,7 +287,6 @@ _attached() {
 	fi
 	wait "$tail_pid"
 	trap - INT TERM
-	_unfollow "$name"
 }
 
 _apply_usrmeta() {
@@ -306,45 +309,70 @@ _hostnet_env() {
 	case " $1 " in *" PV_NET_BRADDRESS4="*) ;; *) printf '%s ' -e PV_NET_BRADDRESS4=$HOSTNET_BRADDRESS4 ;; esac
 }
 
-# Create and start the container of instance $1 (revision $2, loop slot $3, nvidia $4, cdi $5,
-# network $6 = bridge|host, valgrind $7); reads env_args, ports and CDI_ARGS from the caller
-_docker_run() {
-	local name="$1" rev="$2" idx="$3" nvidia="$4" cdi="$5" net="$6" valgrind="$7"
-	local run_args=("${ports[@]}")
-	[ "$nvidia" = true ] || [ -n "$cdi" ] && run_args+=("${CDI_ARGS[@]}")
+# docker run arguments of instance $1 from its saved settings into BOOT_RUN_ARGS
+_boot_args() {
+	local name="$1" j="$work/instance.json" net nvidia cdi valgrind rev idx kv
+	net=$(jq -r '.net' "$j"); nvidia=$(jq -r '.nvidia' "$j"); cdi=$(jq -r '.cdi' "$j")
+	valgrind=$(jq -r '.valgrind' "$j"); rev=$(jq -r '.rev' "$j"); idx=$(jq -r '.loopidx' "$j")
+	BOOT_RUN_ARGS=(
+		--label pvtest.user="$USER"
+		--label pvtest.instance="$name"
+		--label pvtest.work="$work"
+		--label pvtest.rev="$rev"
+		--label pvtest.loopidx="$idx"
+		--label pvtest.nvidia="$nvidia"
+		--label pvtest.cdi="$cdi"
+		--label pvtest.net="$net"
+	)
+	if [ "$net" = host ]; then
+		BOOT_RUN_ARGS+=(--net=host)
+	else
+		BOOT_RUN_ARGS+=(--net=test-appengine-net)
+		while IFS= read -r kv; do BOOT_RUN_ARGS+=(-p "$kv"); done < <(jq -r '.ports[]' "$j")
+	fi
+	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
+		_cdi_prepare "$cdi" "$nvidia" || return 1
+		BOOT_RUN_ARGS+=("${CDI_ARGS[@]}")
+	fi
 	if [ "$valgrind" = true ]; then
 		mkdir -p "$work/valgrind"
-		run_args+=(-v "$work/valgrind":/tmp/valgrind)
+		BOOT_RUN_ARGS+=(-v "$work/valgrind":/tmp/valgrind)
 	fi
-	# docker refuses two --net options, so the bridge one is dropped for host
-	local base_args=() a
-	for a in "${_AE_DOCKER_ARGS[@]}"; do
-		[ "$net" = host ] && [ "${a#--net=}" != "$a" ] && continue
-		base_args+=("$a")
+	BOOT_RUN_ARGS+=(
+		-v "$work/seed":/usr/lib/pantavisor/pvtx.extra.d:ro
+		-e PV_APPENGINE_INITIAL_REV="$rev"
+		-e VALGRIND="$valgrind"
+		-e PV_LOG_SERVER_OUTPUTS="filetree,stdout_direct"
+		-e PV_LOG_TIMESTAMP="absolute"
+	)
+	while IFS= read -r kv; do BOOT_RUN_ARGS+=(-e "$kv"); done < <(jq -r '.env[]' "$j")
+	[ "$net" = host ] && BOOT_RUN_ARGS+=($(_hostnet_env "$(jq -r '.env | join(" ")' "$j")"))
+	BOOT_RUN_ARGS+=(-e PV_LOOP_INDEX_BASE=$((_LOOP_BASE0 + idx * 64)))
+}
+
+# Run the boot loop of instance $1 in the foreground
+_boot_loop() {
+	local name="$1"
+	[ "$(_label "$name" .net)" = host ] || setup_network0 || return 1
+	_boot_args "$name" || return 1
+	exec "$PV_APPENGINE_BOOT" run -d "$work/boot" -s "$work/storage" -c "$(_ctr "$name")" \
+		-i "pantavisor-appengine:$PVTEST_IMAGE_TAG" -t "$(_tag "$name")" -l "$work/console.log" \
+		"$name" -- "${BOOT_RUN_ARGS[@]}"
+}
+
+# Start the boot loop of instance $1 in its own session, so it outlives this shell
+_start() {
+	local name="$1" i=0
+	: >> "$work/console.log"
+	setsid -f "$(readlink -f "$0")" boot "$name" < /dev/null >> "$work/console.log" 2>&1
+	while [ "$(_boot status "$name")" != running ]; do
+		if [ "$i" -ge 100 ]; then
+			pvtest_log ERROR "$name: boot loop did not start (see $work/console.log)"
+			return 1
+		fi
+		sleep 0.1
+		i=$((i + 1))
 	done
-	[ "$net" = host ] && base_args+=(--net=host)
-	docker run -d \
-		--name "$(_ctr "$name")" \
-		--label pvtest.user="$USER" \
-		--label pvtest.instance="$name" \
-		--label pvtest.work="$work" \
-		--label pvtest.rev="$rev" \
-		--label pvtest.loopidx="$idx" \
-		--label pvtest.nvidia="$nvidia" \
-		--label pvtest.cdi="${cdi# }" \
-		--label pvtest.net="$net" \
-		"${base_args[@]}" \
-		-v "$work/storage":/var/pantavisor/storage \
-		-v "$work/seed":/usr/lib/pantavisor/pvtx.extra.d:ro \
-		"${run_args[@]}" \
-		-e PV_APPENGINE_INITIAL_REV="$rev" \
-		-e VALGRIND="$valgrind" \
-		-e PV_LOG_SERVER_OUTPUTS="filetree,stdout_direct" \
-		-e PV_LOG_TIMESTAMP="absolute" \
-		"${env_args[@]}" \
-		-e PV_LOOP_INDEX_BASE=$((_LOOP_BASE0 + idx * 64)) \
-		"pantavisor-appengine:$PVTEST_IMAGE_TAG" \
-			/usr/bin/pv-appengine > /dev/null
 }
 
 cmd_up() {
@@ -361,7 +389,7 @@ cmd_up() {
 			-N|--name) name="$2"; shift 2 ;;
 			-w|--work) work="$2"; shift 2 ;;
 			-e) cli_env="$cli_env $2"; shift 2 ;;
-			-p) ports+=(-p "$2"); shift 2 ;;
+			-p) ports+=("$2"); shift 2 ;;
 			--host-net) net=host; shift ;;
 			--nvidia) nvidia=true; shift ;;
 			-c|--cdi)
@@ -425,7 +453,7 @@ cmd_up() {
 			;;
 	esac
 	local PVTEST_LOG_TAG="$name"
-	if [ -n "$(_status "$name")" ]; then
+	if [ -e "$PVTEST_INSTANCES_DIR/$name" ] || [ -L "$PVTEST_INSTANCES_DIR/$name" ]; then
 		pvtest_log ERROR "instance '$name' exists; use 'start $name' or 'down $name'"
 		exit 1
 	fi
@@ -434,8 +462,9 @@ cmd_up() {
 		pvtest_log ERROR "workdir '$work' is not empty; remove it or pass another -w"
 		exit 1
 	fi
-	mkdir -p "$work/storage" "$work/seed" || exit 1
+	mkdir -p "$work/storage" "$work/seed" "$work/boot" "$PVTEST_INSTANCES_DIR" || exit 1
 	work=$(cd "$work" && pwd)
+	[ "$work" = "$(cd "$PVTEST_INSTANCES_DIR" && pwd)/$name" ] || ln -s "$work" "$PVTEST_INSTANCES_DIR/$name" || exit 1
 	cp "$json" "$work/setup.json"
 
 	local t src n=0
@@ -443,7 +472,7 @@ cmd_up() {
 		[ -n "$t" ] || continue
 		if ! src=$(_resolve_tarball "$t" "$jdir"); then
 			pvtest_log ERROR "tarball '$t' not found (relative to $jdir)"
-			rm -rf "$work"
+			_remove_work "$name"
 			exit 1
 		fi
 		cp "$src" "$(printf '%s/%02d-%s' "$work/seed" "$n" "${src##*/}")" || exit 1
@@ -459,37 +488,38 @@ cmd_up() {
 	usrmeta=$(jq -r '.setup.config.usrmeta // ""' "$json")
 
 	local rev="locals/$(printf '%s' "$name" | tr '.-' '__')"
-	local env_args=() kv conf=
+	local env=() kv conf=
 	for kv in $cfg; do
 		case "$kv" in
 		conf:*) conf="${conf:+$conf;}${kv#conf:}" ;;
-		*) env_args+=(-e "$kv") ;;
+		*) env+=("$kv") ;;
 		esac
 	done
-	[ -z "$conf" ] || env_args+=(-e "PV_APPENGINE_CONFIG=$conf")
-	[ "$net" = host ] && env_args+=($(_hostnet_env "$cfg"))
+	[ -z "$conf" ] || env+=("PV_APPENGINE_CONFIG=$conf")
 	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
-		_cdi_prepare "$cdi" "$nvidia" || { rm -rf "$work"; exit 1; }
+		_cdi_prepare "$cdi" "$nvidia" || { _remove_work "$name"; exit 1; }
 	fi
-
-	[ "$net" = host ] || setup_network0 || exit 1
 
 	# Serialize loop index picking against concurrent 'up'
 	local lock_fd idx
 	exec {lock_fd}>/tmp/pv_appengine.instance.lock || exit 1
 	flock "$lock_fd"
-	idx=$(_loop_index)
-
-	pvtest_log INFO "booting $name (revision $rev, $n tarball(s), net $net, cfg=[${cfg:-<none>}])"
-	if ! _docker_run "$name" "$rev" "$idx" "$nvidia" "$cdi" "$net" "$valgrind"; then
-		exec {lock_fd}>&-
-		pvtest_log ERROR "docker run failed for $name"
+	idx=$(_loop_index "$work")
+	exec {lock_fd}>&-
+	if [ -z "$idx" ]; then
+		pvtest_log ERROR "cannot reserve a loop slot in $_LOOP_SLOTS"
+		_remove_work "$name"
 		exit 1
 	fi
-	exec {lock_fd}>&-
+	printf '%s\n' "${env[@]}" | jq -R . | jq -s \
+		--arg rev "$rev" --argjson idx "$idx" --arg net "$net" --arg nvidia "$nvidia" \
+		--arg cdi "${cdi# }" --arg valgrind "$valgrind" --args \
+		'{rev: $rev, loopidx: $idx, net: $net, nvidia: $nvidia, cdi: $cdi, valgrind: $valgrind,
+		  ports: $ARGS.positional, env: map(select(. != ""))}' \
+		"${ports[@]}" > "$work/instance.json" || exit 1
 
-	: > "$work/console.log"
-	_follow "$name"
+	pvtest_log INFO "booting $name (revision $rev, $n tarball(s), net $net, cfg=[${cfg:-<none>}])"
+	_start "$name" || exit 1
 
 	if [ "$detach" = false ]; then
 		_attached "$name" "$rev" "$timeout" "$usrmeta"
@@ -515,20 +545,11 @@ cmd_start() {
 	done
 	_need_instance "$name"
 	local PVTEST_LOG_TAG="$name"
-	if [ "$(_status "$name")" = running ]; then
+	if [ "$(_status "$name")" != stopped ]; then
 		pvtest_log ERROR "$name is already running"
 		exit 1
 	fi
-	[ "$(_label "$name" pvtest.net)" = host ] || setup_network0 || exit 1
-	# follow host driver and spec changes; device nodes stay as created
-	local nvidia cdi
-	nvidia=$(_label "$name" pvtest.nvidia)
-	cdi=$(_label "$name" pvtest.cdi)
-	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
-		_cdi_prepare "$cdi" "$nvidia" || exit 1
-	fi
-	docker start "$(_ctr "$name")" > /dev/null || exit 1
-	_follow "$name"
+	_start "$name" || exit 1
 	if [ "$detach" = false ]; then
 		_attached "$name" "" "$timeout" ""
 		return 0
@@ -537,7 +558,7 @@ cmd_start() {
 	_ready_msg "$name"
 }
 
-# Recreate instance $1 on the host network or the bridge, on the same storage
+# Boot instance $1 again on the host network or the bridge, on the same storage
 cmd_set_net() {
 	local name="$1" net="$2" detach=false timeout=300 ports=()
 	shift 2 2>/dev/null
@@ -545,7 +566,7 @@ cmd_set_net() {
 		case "$1" in
 			-d|--detach) detach=true; shift ;;
 			-t|--timeout) timeout="$2"; shift 2 ;;
-			-p) ports+=(-p "$2"); shift 2 ;;
+			-p) ports+=("$2"); shift 2 ;;
 			*) pvtest_log ERROR "Unknown argument: $1"; usage; exit 1 ;;
 		esac
 	done
@@ -556,57 +577,18 @@ cmd_set_net() {
 		pvtest_log ERROR "-p cannot be used with host: container ports are the host's own"
 		exit 1
 	fi
-	local cur
-	cur=$(_label "$name" pvtest.net)
-	if [ "${cur:-bridge}" = "$net" ]; then
+	if [ "$(_label "$name" .net)" = "$net" ]; then
 		pvtest_log INFO "$name is already on the $net network"
 		return 0
 	fi
-	if [ ! -d "$work/storage" ]; then
-		pvtest_log ERROR "$name: no storage at '$work/storage', refusing to recreate"
-		exit 1
-	fi
-	# carry over the boot config: the container env without what the image sets itself
-	local env_args=() kv rev idx nvidia cdi valgrind=false
-	while IFS= read -r kv; do
-		[ -n "$kv" ] || continue
-		case "$kv" in
-			PV_APPENGINE_INITIAL_REV=*|VALGRIND=*|PV_LOG_SERVER_OUTPUTS=*|PV_LOG_TIMESTAMP=*|PV_LOOP_INDEX_BASE=*)
-				[ "$kv" = VALGRIND=true ] && valgrind=true
-				continue ;;
-			PV_NET_BRDEV=$HOSTNET_BRDEV|PV_NET_BRADDRESS4=$HOSTNET_BRADDRESS4) continue ;;
-		esac
-		env_args+=(-e "$kv")
-	done < <(comm -23 \
-		<(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(_ctr "$name")" | sort) \
-		<(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "pantavisor-appengine:$PVTEST_IMAGE_TAG" | sort))
-	[ "$net" = host ] && env_args+=($(_hostnet_env "${env_args[*]}"))
-	rev=$(_label "$name" pvtest.rev)
-	idx=$(_label "$name" pvtest.loopidx)
-	nvidia=$(_label "$name" pvtest.nvidia)
-	cdi=$(_label "$name" pvtest.cdi)
-	if [ "$nvidia" = true ] || [ -n "$cdi" ]; then
-		_cdi_prepare "$cdi" "$nvidia" || exit 1
-	fi
-	[ "$net" = host ] || setup_network0 || exit 1
-
-	_poweroff "$name"
-	_unfollow "$name"
-	pvtest_log INFO "recreating $name on the $net network, storage kept at $work/storage"
-	# keep the old container until the new one runs, so a failed run can go back to it
-	local old
-	old="$(_ctr "$name")-old"
-	docker rm -f "$old" > /dev/null 2>&1
-	docker rename "$(_ctr "$name")" "$old" || exit 1
-	if ! _docker_run "$name" "$rev" "$idx" "$nvidia" "$cdi" "$net" "$valgrind"; then
-		pvtest_log ERROR "docker run failed for $name; starting the old container again"
-		docker rm -f "$(_ctr "$name")" > /dev/null 2>&1
-		docker rename "$old" "$(_ctr "$name")" && docker start "$(_ctr "$name")" > /dev/null
-		_follow "$name"
-		exit 1
-	fi
-	docker rm -f "$old" > /dev/null
-	_follow "$name"
+	local was
+	was=$(_status "$name")
+	[ "$was" = stopped ] || _poweroff "$name"
+	jq --arg net "$net" --args '.net = $net | .ports = $ARGS.positional' "${ports[@]}" \
+		< "$work/instance.json" > "$work/instance.json.new" \
+		&& mv "$work/instance.json.new" "$work/instance.json" || exit 1
+	pvtest_log INFO "booting $name on the $net network, storage kept at $work/storage"
+	_start "$name" || exit 1
 	if [ "$detach" = false ]; then
 		_attached "$name" "" "$timeout" ""
 		return 0
@@ -619,34 +601,36 @@ cmd_stop() {
 	_need_instance "$1"
 	local PVTEST_LOG_TAG="$1"
 	_poweroff "$1"
-	_unfollow "$1"
 	pvtest_log INFO "$1: $(_status "$1")"
+}
+
+# Remove the work dir of instance $1 and its name link; storage is written as root
+_remove_work() {
+	[ -n "$work" ] && [ -d "$work" ] || return 0
+	if [ -d "$work/storage" ] || [ -d "$work/valgrind" ]; then
+		docker run --rm -v "$work":/work "pantavisor-appengine:$PVTEST_IMAGE_TAG" \
+			-c "rm -rf /work/storage /work/valgrind" > /dev/null 2>&1
+	fi
+	rm -rf "$work"
+	rm -f "$PVTEST_INSTANCES_DIR/$1"
 }
 
 cmd_down() {
 	_need_instance "$1"
-	local PVTEST_LOG_TAG="$1"
+	local PVTEST_LOG_TAG="$1" idx
 	_poweroff "$1"
-	_unfollow "$1"
-	docker rm -f "$(_ctr "$1")" > /dev/null
-	# storage is written as root from inside the container
-	if [ -n "$work" ] && [ -f "$work/setup.json" ]; then
-		docker run --rm -v "$work":/work "pantavisor-appengine:$PVTEST_IMAGE_TAG" \
-			-c "rm -rf /work/storage /work/valgrind" > /dev/null 2>&1
-		rm -rf "$work"
-	fi
+	"$PV_APPENGINE_BOOT" rmi -t "$(_tag "$1")" "$1"
+	idx=$(_label "$1" .loopidx)
+	[ -n "$idx" ] && [ "$(cat "$_LOOP_SLOTS/$idx" 2>/dev/null)" = "$work" ] && rm -f "$_LOOP_SLOTS/$idx"
+	_remove_work "$1"
 	pvtest_log INFO "$1: removed"
 }
 
 cmd_attach() {
 	_need_instance "$1"
-	if [ "$(_status "$1")" != running ]; then
-		pvtest_log ERROR "$1 is not running (status: $(_status "$1"))"
+	if [ "$(_status "$1")" = stopped ]; then
+		pvtest_log ERROR "$1 is not running"
 		exit 1
-	fi
-	# a host reboot or kill can lose the follower
-	if ! kill -0 "$(cat "$work/.console.pid" 2>/dev/null)" 2>/dev/null; then
-		_follow "$1"
 	fi
 	trap 'exit 0' INT
 	_tail
@@ -656,6 +640,10 @@ cmd_exec() {
 	local name="$1"
 	shift
 	_need_instance "$name"
+	if [ "$(_ctr_status "$name")" != running ]; then
+		pvtest_log ERROR "$name is $(_status "$name")"
+		exit 1
+	fi
 	local tty=()
 	[ -t 0 ] && [ -t 1 ] && tty=(-t)
 	[ $# -gt 0 ] || set -- bash
@@ -667,15 +655,32 @@ cmd_logs() {
 	cat "$work/console.log"
 }
 
+cmd_wait() {
+	local name="$1" timeout=300
+	shift
+	case "$1" in -t|--timeout) timeout="$2" ;; esac
+	_need_instance "$name"
+	local PVTEST_LOG_TAG="$name"
+	_wait_ready "$name" "" "$timeout" || exit 1
+	_ready_msg "$name"
+}
+
+cmd_boot() {
+	_need_instance "$1"
+	_boot_loop "$1"
+}
+
 cmd_ls() {
-	local cid
+	local l name ip st
 	printf '%-20s %-10s %-24s %-15s %s\n' NAME STATUS REVISION IP WORKDIR
-	docker ps -aq --filter label=pvtest.user="$USER" --filter label=pvtest.instance \
-		| while IFS= read -r cid; do
-			docker inspect -f '{{index .Config.Labels "pvtest.instance"}} {{.State.Status}} {{index .Config.Labels "pvtest.rev"}} {{if not .State.Running}}-{{else if eq (index .Config.Labels "pvtest.net") "host"}}host{{else}}{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}{{end}} {{index .Config.Labels "pvtest.work"}}' "$cid"
-		done | sort | while read -r n s r i w; do
-			printf '%-20s %-10s %-24s %-15s %s\n' "$n" "$s" "$r" "$i" "$w"
-		done
+	for l in "$PVTEST_INSTANCES_DIR"/*; do
+		name=${l##*/}
+		work=$(_work "$name") || continue
+		st=$(_status "$name")
+		ip=-
+		[ "$st" = running ] && ip=$(_ip "$name")
+		printf '%-20s %-10s %-24s %-15s %s\n' "$name" "$st" "$(_label "$name" .rev)" "${ip:--}" "$work"
+	done
 }
 
 verbose="false"
@@ -706,6 +711,8 @@ case "$command" in
 	set-net) cmd_set_net "$@" ;;
 	stop) cmd_stop "$1" ;;
 	down) cmd_down "$1" ;;
+	wait) cmd_wait "$@" ;;
+	boot) cmd_boot "$1" ;;
 	attach) cmd_attach "$1" ;;
 	exec) cmd_exec "$@" ;;
 	logs) cmd_logs "$1" ;;
