@@ -517,6 +517,28 @@ static int parse_disks(struct pv_state *s, char *value)
 	return parse_disks_ex(s, value, true);
 }
 
+// the host boots the image of appengine_rootfs; pantavisor only reports it
+static void parse_bsp_appengine(char *value, int n)
+{
+	int tokc;
+	jsmntok_t *tokv = NULL;
+	char *buf, *rootfs = NULL;
+
+	buf = strndup(value, n);
+	if (!buf)
+		return;
+
+	if (jsmnutil_parse_json(buf, &tokv, &tokc) >= 0)
+		rootfs = pv_json_get_value_toplevel(buf, "appengine_rootfs",
+						    tokv, tokc);
+
+	pv_log(INFO, "appengine rootfs: %s", rootfs ? rootfs : "first boot image");
+
+	free(rootfs);
+	free(tokv);
+	free(buf);
+}
+
 static int parse_bsp(struct pv_state *s, char *value, int n)
 {
 	int ret = 0, tokc, size;
@@ -527,8 +549,10 @@ static int parse_bsp(struct pv_state *s, char *value, int n)
 	char modules_uts[PATH_MAX];
 	struct utsname uts;
 
-	if (pv_config_get_system_init_mode() == IM_APPENGINE)
+	if (pv_config_get_system_init_mode() == IM_APPENGINE) {
+		parse_bsp_appengine(value, n);
 		return 1;
+	}
 
 	// take null terminate copy of item to parse
 	buf = calloc(n + 1, sizeof(char));

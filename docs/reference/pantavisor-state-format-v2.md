@@ -79,6 +79,7 @@ Defines the core system boot assets.
 | `rpiab` | path string | Path to a Raspberry Pi boot image. |
 | `addons` | array of paths | List of CPIO addons to merge into the initrd rootfs. |
 | `initrd_config` | path string | Custom configuration for the initrd process. |
+| `appengine_rootfs` | path string | [Containerised appengine](../overview/init-mode.md#updating-pantavisor) only. Flat rootfs tarball (`tar.gz`) the host boots this revision from. Absent: the host boots its first boot image. |
 
 ---
 

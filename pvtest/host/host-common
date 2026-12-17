@@ -449,7 +449,8 @@ _retype_service() {
 	for st in "$ctrl"/state/slot*.ae; do
 		[ -e "$st" ] || continue
 		ae=$(cat "$st" 2>/dev/null)
-		[ -n "$ae" ] && _stop_appengine "$ae"
+		# unquoted: the file holds "<container> <storage key>", see _retype_handle_appengine
+		[ -n "$ae" ] && _stop_appengine $ae
 	done
 }
 
