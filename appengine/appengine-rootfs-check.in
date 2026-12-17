@@ -1,0 +1,43 @@
+#!/bin/bash
+
+# system-install-update hook: refuse an App Engine BSP rootfs tarball that could not boot
+
+[ "$PV_OP" = system-install-update ] && [ -n "$PV_TRY" ] || exit 0
+
+set -o pipefail
+
+bsp="$(dirname "${PV_OBJ_STORAGE%/}")/trails/$PV_TRY/bsp"
+[ -f "$bsp/run.json" ] || exit 0
+file=$(sed -n 's/.*"appengine_rootfs"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$bsp/run.json")
+[ -n "$file" ] || exit 0
+
+fail() {
+	echo "revision $PV_TRY: appengine_rootfs '$file' $*" >&2
+	exit 1
+}
+
+# magic, class, endianness and e_machine of the ELF on stdin
+elf_id() {
+	local h
+	h=$(head -c 20 | od -An -tx1 | tr -d ' \n')
+	[ "${h:0:8}" = 7f454c46 ] && printf '%s%s' "${h:8:4}" "${h:36:4}"
+}
+
+tarball="$bsp/$file"
+[ -f "$tarball" ] || fail "is missing"
+list=$(gzip -dc "$tarball" | tar -tf -) || fail "is not an intact tar.gz"
+
+[ -z "$(printf '%s\n' "$list" | sed 's|^\./||; s|/$||' | sort | uniq -d | head -n1)" ] \
+	|| fail "has duplicate paths, which docker import refuses"
+
+member() { printf '%s\n' "$list" | grep -xE "(\./)?$1" | head -n1; }
+for f in usr/bin/pv-appengine usr/bin/pantavisor; do
+	[ -n "$(member "$f")" ] || fail "has no $f"
+done
+
+want=$(elf_id < @CMAKE_INSTALL_FULL_BINDIR@/pantavisor)
+got=$(gzip -dc "$tarball" | tar -xOf - "$(member usr/bin/pantavisor)" | elf_id)
+[ -n "$got" ] || fail "has a usr/bin/pantavisor that is not an ELF"
+[ "$got" = "$want" ] || fail "is built for another architecture (ELF $got, running $want)"
+
+echo "revision $PV_TRY: appengine_rootfs '$file' is valid"
