@@ -27,28 +27,17 @@ echo "present in devmode: $(target_has_file)"
 echo "devmode active: $(pvcontrol devmode status | jq -M '.active' | tr -d '\r')"
 
 echo "== a requested reboot stays in devmode =="
-reboot_err=$(mktemp)
-reboot_out=$(pvcontrol cmd reboot "pvtest: stay in devmode" 2> "$reboot_err")
-echo "reboot exit: $?"
-echo "reboot stdout: $reboot_out" | tr -d '\r'
-echo "reboot stderr: $(tr -d '\r' < "$reboot_err" | grep -v fallbear-cmd)"
-rm -f "$reboot_err"
-wait_for_down 30
+boot=$(pv_boot_marker "$writer")
+pvcontrol cmd reboot "pvtest: stay in devmode" > /dev/null 2>&1
+wait_for_down 30 || { echo "ERROR: the reboot did not take the device down" >&2; exit 1; }
 wait_for_target_ready "reboot in devmode" "$devmode_rev" "UPDATED" >&2 \
 	|| { echo "ERROR: $devmode_rev did not come back after the reboot" >&2; exit 1; }
+pv_rebooted_since "$boot" "$writer" || { echo "ERROR: cmd reboot did not reboot the device" >&2; exit 1; }
 echo "devmode active after reboot: $(pvcontrol devmode status | jq -M '.active' | tr -d '\r')"
 echo "present after reboot: $(target_has_file)"
 
 echo "== run the committed revision again =="
-leave_err=$(mktemp)
-leave_out=$(pvcontrol cmd run "$base_rev" 2> "$leave_err")
-echo "run exit: $?"
-echo "run stdout: $leave_out" | tr -d '\r'
-echo "run stderr: $(tr -d '\r' < "$leave_err" | grep -v fallbear-cmd)"
-rm -f "$leave_err"
-wait_for_down 30
-wait_for_target_ready "leave devmode" "$base_rev" "DONE|UPDATED" >&2 \
-	|| { echo "ERROR: $base_rev did not come back" >&2; exit 1; }
+devmode_leave || exit 1
 
 echo "== devmode is off =="
 pvcontrol devmode status | jq -M '{enabled, active, has_containers: has("containers")}' | tr -d '\r'
