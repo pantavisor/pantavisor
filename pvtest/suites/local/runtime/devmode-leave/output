@@ -3,15 +3,9 @@
 present in devmode: yes
 devmode active: true
 == a requested reboot stays in devmode ==
-reboot exit: 0
-reboot stdout: {"reboot":true}
-reboot stderr: rebooting back into devmode/l/local_runtime_devmode_leave; the device reboots now and this connection will drop
 devmode active after reboot: true
 present after reboot: yes
 == run the committed revision again ==
-run exit: 0
-run stdout: {"reboot":true}
-run stderr: leaving devmode for locals/local_runtime_devmode_leave; the device reboots now and this connection will drop
 == devmode is off ==
 {
   "enabled": true,

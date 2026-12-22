@@ -352,10 +352,14 @@ devmode_init() {
 
 # Run the committed revision again and wait for it
 devmode_leave() {
+	local before
+	before=$(pv_boot_marker)
+	[ -n "$before" ] || { echo "ERROR: no boot marker before leaving devmode" >&2; return 1; }
 	pvcontrol cmd run "$base_rev" > /dev/null 2>&1
-	wait_for_down 30
+	wait_for_down 30 || { echo "ERROR: running $base_rev did not reboot the device" >&2; return 1; }
 	wait_for_target_ready "${1:-leave devmode}" "$base_rev" "DONE|UPDATED" >&2 \
 		|| { echo "ERROR: $base_rev did not come back" >&2; return 1; }
+	pv_rebooted_since "$before" || { echo "ERROR: running $base_rev did not reboot the device" >&2; return 1; }
 }
 
 # A volatile target is thrown away after the test; a persistent one goes back
@@ -383,10 +387,31 @@ devmode_create() {
 		|| { echo "ERROR: $devmode_rev did not come up" >&2; return 1; }
 }
 
+# Changes only when pantavisor boots again: the kernel boot id (a device reboot) and
+# the start time of the init of container $1 (default pv-example-mgmt), which only
+# restarts with pantavisor. Empty if the container cannot be entered.
+pv_boot_marker() {
+	local c="${1:-pv-example-mgmt}" id st
+	id=$(pventer -c "$c" cat /proc/sys/kernel/random/boot_id 2> /dev/null | tr -d '\r')
+	st=$(pventer -c "$c" cat /proc/1/stat 2> /dev/null | tr -d '\r' | sed 's/.*) //' | cut -d' ' -f20)
+	[ -n "$id" ] && [ -n "$st" ] && echo "$id $st"
+}
+
+# Succeed if pantavisor booted again since pv_boot_marker printed $1 (container $2)
+pv_rebooted_since() {
+	local now
+	now=$(pv_boot_marker "$2")
+	[ -n "$1" ] && [ -n "$now" ] && [ "$now" != "$1" ]
+}
+
 # devmode_apply_reboot <container> [label]: restart a container with --reboot and wait for the devmode revision
 devmode_apply_reboot() {
+	local before
+	before=$(pv_boot_marker)
+	[ -n "$before" ] || { echo "ERROR: no boot marker before restarting $1" >&2; return 1; }
 	pvcontrol devmode apply "$1" --reboot > /dev/null 2>&1
-	wait_for_down 30
+	wait_for_down 30 || { echo "ERROR: $1 did not reboot the device" >&2; return 1; }
 	wait_for_target_ready "${2:-restart}" "$devmode_rev" "UPDATED" >&2 \
 		|| { echo "ERROR: $1 did not come back in $devmode_rev" >&2; return 1; }
+	pv_rebooted_since "$before" || { echo "ERROR: restarting $1 did not reboot the device" >&2; return 1; }
 }
