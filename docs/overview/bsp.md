@@ -147,7 +147,7 @@ To install an [update](updates.md), Pantavisor writes the new UKI and revision t
 
 [Devmode](devmode.md) uses the same try and never commits it. A new devmode revision is written over the partition of the running try, never over the committed one. Before a reboot that devmode asks for, Pantavisor sets `BootNext` to the partition holding the devmode revision again. `BootOrder` is not changed, so a reset or a power loss boots the committed partition, and the devmode revision is marked as [rolled back](devmode.md#fallback-to-the-last-commit).
 
-Pantavisor creates its `Boot####` entries, `Pantavisor A` and `Pantavisor B`, when they are missing. It finds the partition that booted through the `LoaderDevicePartUUID` EFI variable, which [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) sets, so the UKI must be built with systemd-stub. With any other stub, Pantavisor doesn't start.
+Pantavisor creates its `Boot####` entries when they are missing: `Pantavisor A` and `Pantavisor B` boot `pv.efi`, and `Pantavisor A rescue` and `Pantavisor B rescue` boot the removable-media copy when neither `pv.efi` loads. `BootOrder` starts with the committed partition, then the other one, then the two rescue entries. It finds the partition that booted through the `LoaderDevicePartUUID` EFI variable, which [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) sets, so the UKI must be built with systemd-stub. With any other stub, Pantavisor doesn't start.
 
 If the partition that did not boot cannot be mounted, Pantavisor keeps running the revision that booted and refuses to install updates until that partition can be read again on a later boot.
 

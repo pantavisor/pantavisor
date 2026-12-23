@@ -64,6 +64,8 @@ struct pv_efi_esp {
 	char dev[PATH_MAX];
 	char rev[1024];
 	uint16_t bootvar;
+	uint16_t rescuevar;
+	bool rescue;
 	enum pv_efi_slot slot;
 	uint32_t partnum;
 	uint64_t start;

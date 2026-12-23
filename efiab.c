@@ -71,6 +71,7 @@
 #endif
 
 #define PV_EFIAB_SLOT_PATH "\\EFI\\pantavisor\\pv.efi"
+#define PV_EFIAB_RESCUE_PATH "\\EFI\\BOOT\\" PV_EFIAB_FALLBACK_NAME
 
 struct pv_efiab {
 	struct pv_efi_esp esp_a;
@@ -130,6 +131,19 @@ static int pv_efiab_check_slot_var(struct pv_efi_esp *esp)
 				       &esp->bootvar);
 }
 
+static void pv_efiab_check_rescue_var(struct pv_efi_esp *esp)
+{
+	char slot = pv_efi_slot_to_char(esp->slot);
+
+	char desc[32] = { 0 };
+	snprintf(desc, sizeof(desc), "Pantavisor %c rescue", slot);
+
+	esp->rescue = pv_efiab_check_boot_var(esp, desc, PV_EFIAB_RESCUE_PATH,
+					      &esp->rescuevar) == 0;
+	if (!esp->rescue)
+		pv_log(WARN, "no rescue entry for slot %c", slot);
+}
+
 void pv_efiab_free()
 {
 }
@@ -172,6 +186,9 @@ int pv_efiab_init()
 	if (pv_efiab_check_slot_var(&efiab.esp_a) != 0 ||
 	    pv_efiab_check_slot_var(&efiab.esp_b) != 0)
 		return -1;
+
+	pv_efiab_check_rescue_var(&efiab.esp_a);
+	pv_efiab_check_rescue_var(&efiab.esp_b);
 
 	return 0;
 }
@@ -385,53 +402,70 @@ int pv_efiab_install_update(char *rev)
 	return 0;
 }
 
+static size_t pv_efiab_bootorder_ours(uint16_t ours[4])
+{
+	size_t n = 0;
+
+	ours[n++] = efiab.active->bootvar;
+	ours[n++] = efiab.inactive->bootvar;
+	if (efiab.active->rescue)
+		ours[n++] = efiab.active->rescuevar;
+	if (efiab.inactive->rescue)
+		ours[n++] = efiab.inactive->rescuevar;
+
+	return n;
+}
+
+static bool pv_efiab_bootorder_is_ours(uint16_t b, const uint16_t *ours,
+				       size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		if (b == ours[i])
+			return true;
+	}
+
+	return false;
+}
+
 // create the new BootOrder with only our Boot####
 static int pv_efiab_bootorder_repair()
 {
-	uint16_t order[] = {
-		htole16(efiab.active->bootvar),
-		htole16(efiab.inactive->bootvar),
-	};
+	uint16_t ours[4] = { 0 };
+	size_t n = pv_efiab_bootorder_ours(ours);
 
-	ssize_t total =
-		pv_efi_var_write("BootOrder", PV_EFI_NS, order, sizeof(order));
+	for (size_t i = 0; i < n; i++)
+		ours[i] = htole16(ours[i]);
+
+	ssize_t total = pv_efi_var_write("BootOrder", PV_EFI_NS, ours,
+					 n * sizeof(*ours));
 
 	return total > 0 ? 0 : -1;
 }
 
-// 1. check the two first entries are our Boot####'s and they are in the right order
+// 1. check the first entries are our Boot####'s and they are in the right order
 // 2. check the others Boot####'s are different than our Boot####'s
 static bool pv_efiab_bootorder_ok(const uint8_t *data, ssize_t len)
 {
-	uint16_t first = 0;
-	uint16_t second = 0;
+	uint16_t ours[4] = { 0 };
+	size_t n = pv_efiab_bootorder_ours(ours);
 
-	if (len < PV_EFI_VAR_HEADER_MAX + 4 ||
+	if (len < (ssize_t)(PV_EFI_VAR_HEADER_MAX + n * sizeof(*ours)) ||
 	    (len - PV_EFI_VAR_HEADER_MAX) % 2)
 		return false;
 
-	off_t off = PV_EFI_VAR_HEADER_MAX;
-	memcpy(&first, &data[off], sizeof(first));
-	first = le16toh(first);
+	size_t i = 0;
+	for (ssize_t off = PV_EFI_VAR_HEADER_MAX; off < len;
+	     off += sizeof(*ours), i++) {
+		uint16_t cur = 0;
+		memcpy(&cur, &data[off], sizeof(cur));
+		cur = le16toh(cur);
 
-	off += sizeof(first);
-	memcpy(&second, &data[off], sizeof(second));
-	second = le16toh(second);
-
-	if (first != efiab.active->bootvar || second != efiab.inactive->bootvar)
-		return false;
-
-	off += sizeof(second);
-
-	uint16_t active = efiab.active->bootvar;
-	uint16_t inactive = efiab.inactive->bootvar;
-	uint16_t cur_b = 0;
-	for (off_t i = off; i < (off_t)len; i += sizeof(cur_b)) {
-		memcpy(&cur_b, &data[i], sizeof(cur_b));
-
-		cur_b = le16toh(cur_b);
-		if (cur_b == active || cur_b == inactive)
+		if (i < n) {
+			if (cur != ours[i])
+				return false;
+		} else if (pv_efiab_bootorder_is_ours(cur, ours, n)) {
 			return false;
+		}
 	}
 
 	return true;
@@ -439,25 +473,27 @@ static bool pv_efiab_bootorder_ok(const uint8_t *data, ssize_t len)
 
 static int pv_efiab_bootorder_update(const uint8_t *data, ssize_t len)
 {
-	// len - header + 2 esp Boot####
-	uint8_t *order =
-		calloc(len - PV_EFI_VAR_HEADER_MAX + 4, sizeof(*order));
+	uint16_t ours[4] = { 0 };
+	size_t n = pv_efiab_bootorder_ours(ours);
+
+	// len - header + our Boot####
+	uint8_t *order = calloc(len - PV_EFI_VAR_HEADER_MAX + n * sizeof(*ours),
+				sizeof(*order));
 	if (!order)
 		return -1;
 
-	uint16_t active = htole16(efiab.active->bootvar);
-	uint16_t inactive = htole16(efiab.inactive->bootvar);
-
 	uint8_t *ptr = order;
-	ptr = mempcpy(ptr, &active, sizeof(active));
-	ptr = mempcpy(ptr, &inactive, sizeof(inactive));
+	for (size_t i = 0; i < n; i++) {
+		uint16_t b = htole16(ours[i]);
+		ptr = mempcpy(ptr, &b, sizeof(b));
+	}
 
 	uint16_t cur_b = 0;
 	for (ssize_t i = PV_EFI_VAR_HEADER_MAX; i + 1 < len;
 	     i += sizeof(cur_b)) {
 		memcpy(&cur_b, &data[i], sizeof(cur_b));
 
-		if (cur_b == active || cur_b == inactive)
+		if (pv_efiab_bootorder_is_ours(le16toh(cur_b), ours, n))
 			continue;
 
 		ptr = mempcpy(ptr, &cur_b, sizeof(cur_b));
