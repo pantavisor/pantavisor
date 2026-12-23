@@ -70,6 +70,8 @@
 #error "efiab: unknown UEFI removable-media file name for this architecture"
 #endif
 
+#define PV_EFIAB_SLOT_PATH "\\EFI\\pantavisor\\pv.efi"
+
 struct pv_efiab {
 	struct pv_efi_esp esp_a;
 	struct pv_efi_esp esp_b;
@@ -80,14 +82,18 @@ struct pv_efiab {
 
 static struct pv_efiab efiab = { 0 };
 
-static int pv_efiab_check_boot_var(struct pv_efi_esp *esp)
+static int pv_efiab_check_boot_var(struct pv_efi_esp *esp, const char *desc,
+				   const char *path, uint16_t *bootvar)
 {
-	uint8_t boot[PV_EFI_BOOT_SZ] = { 0 };
-
-	pv_efi_boot_var_init(esp, boot);
+	uint8_t boot[PV_EFI_BOOT_MAX] = { 0 };
+	ssize_t size = pv_efi_boot_var_build(esp, desc, path, boot);
+	if (size < 0) {
+		pv_log(ERROR, "couldn't build the Boot#### for %s", desc);
+		return -1;
+	}
 
 	uint16_t num = 0;
-	bool exist = pv_efi_boot_var_exists(boot, &num);
+	bool exist = pv_efi_boot_var_exists(boot, size, &num);
 
 	if (!exist && num < 1)
 		return -1;
@@ -100,18 +106,28 @@ static int pv_efiab_check_boot_var(struct pv_efi_esp *esp)
 		goto out;
 
 	pv_log(DEBUG,
-	       "Boot#### for esp_%c (%s) not found, "
+	       "Boot#### for %s (%s) not found, "
 	       "will be created as %s ",
-	       pv_efi_slot_to_char(esp->slot), esp->name, var);
+	       desc, esp->name, var);
 
-	if (pv_efi_var_write(var, PV_EFI_NS, boot, sizeof(boot)) < 0) {
-		pv_log(ERROR, "couldn't write Boot#### variable");
+	if (pv_efi_var_write(var, PV_EFI_NS, boot, size) < 0) {
+		pv_log(ERROR, "couldn't write %s for %s", var, desc);
 		return -1;
 	}
 out:
-	esp->bootvar = num;
+	*bootvar = num;
 
 	return 0;
+}
+
+static int pv_efiab_check_slot_var(struct pv_efi_esp *esp)
+{
+	char desc[32] = { 0 };
+	snprintf(desc, sizeof(desc), "Pantavisor %c",
+		 pv_efi_slot_to_char(esp->slot));
+
+	return pv_efiab_check_boot_var(esp, desc, PV_EFIAB_SLOT_PATH,
+				       &esp->bootvar);
 }
 
 void pv_efiab_free()
@@ -153,8 +169,8 @@ int pv_efiab_init()
 		efiab.degraded = true;
 	}
 
-	if (pv_efiab_check_boot_var(&efiab.esp_a) != 0 ||
-	    pv_efiab_check_boot_var(&efiab.esp_b) != 0)
+	if (pv_efiab_check_slot_var(&efiab.esp_a) != 0 ||
+	    pv_efiab_check_slot_var(&efiab.esp_b) != 0)
 		return -1;
 
 	return 0;
