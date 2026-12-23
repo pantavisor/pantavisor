@@ -547,23 +547,38 @@ err:
 	       pv_efi_slot_to_char(efiab.active->slot));
 }
 
-// copy the committed UKI to the removable-media path, the copy is skipped
-// when both are already the same
+// copy the committed UKI to the slot path and to the removable-media path,
+// each copy is skipped when both are already the same
 static void pv_efiab_sync(void)
 {
 	char src[PATH_MAX] = { 0 };
 	pv_paths_storage_trail_pv_file(src, PATH_MAX, efiab.active->rev,
 				       PV_EFIAB_UKI_NAME);
 
+	char *sha = pv_storage_calculate_sha256sum(src);
+	if (!sha) {
+		pv_log(WARN, "couldn't read the UKI of revision %s",
+		       efiab.active->rev);
+		return;
+	}
+
+	if (pv_efiab_slot_write_uki(efiab.active, efiab.active->rev, sha) !=
+	    0) {
+		pv_log(WARN, "couldn't update the UKI of slot %c",
+		       pv_efi_slot_to_char(efiab.active->slot));
+	}
+
 	char dst[PATH_MAX] = { 0 };
 	SNPRINTF_WTRUNC(dst, sizeof(dst), "%s/EFI/BOOT/%s", efiab.active->mount,
 			PV_EFIAB_FALLBACK_NAME);
 
-	if (pv_efiab_uki_copy(efiab.active, src, dst, NULL) != 0) {
+	if (pv_efiab_uki_copy(efiab.active, src, dst, sha) != 0) {
 		pv_log(WARN,
 		       "couldn't update the removable-media path for slot %c",
 		       pv_efi_slot_to_char(efiab.active->slot));
 	}
+
+	free(sha);
 }
 
 int pv_efiab_commit_update()
@@ -789,8 +804,8 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 			       "couldn't set BootOrder, slot %c may not boot "
 			       "first",
 			       slot);
-		// the removable-media path copy may have failed or been cut
-		// during the last commit
+		// a UKI copy may have failed or been cut during the last
+		// commit, or the slot may have booted from the rescue entry
 		pv_efiab_sync();
 	}
 
