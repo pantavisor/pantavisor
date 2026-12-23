@@ -510,6 +510,22 @@ static int pv_efiab_switch_committed_esp(struct pv_efi_esp *new_committed,
 	return 0;
 }
 
+// set before rebooting into the committed slot when a commit didn't finish;
+// holds the committed revision so a leftover value from an older commit is
+// ignored
+#define PV_EFIAB_SWITCH_NAME "pv_switch"
+
+static void pv_efiab_clear_switch(void)
+{
+	char *tried = pv_efiab_get_env_key(PV_EFIAB_SWITCH_NAME);
+	if (!tried)
+		return;
+	free(tried);
+
+	if (pv_efiab_unset_env_key(PV_EFIAB_SWITCH_NAME) != 0)
+		pv_log(WARN, "couldn't remove %s", PV_EFIAB_SWITCH_NAME);
+}
+
 int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 			    char **pv_rev_out)
 {
@@ -615,24 +631,48 @@ int pv_efiab_validate_state(const char *pv_try, const char *pv_done,
 	// write failed), so finish it and reboot into the committed slot
 	if (strcmp(slot_rev, pv_done) &&
 	    !strcmp(efiab.inactive->rev, pv_done)) {
+		char inac_slot = pv_efi_slot_to_char(efiab.inactive->slot);
 		pv_log(ERROR,
 		       "revision %s committed on slot %c, but slot %c booted",
-		       pv_done, pv_efi_slot_to_char(efiab.inactive->slot),
-		       slot);
-		if (pv_efiab_switch_committed_esp(efiab.inactive,
-						  "commit didn't finish") != 0)
+		       pv_done, inac_slot, slot);
+
+		// already rebooted into the committed slot for this revision
+		// and the firmware fell back here: its UKI doesn't load, so
+		// don't loop
+		char *tried = pv_efiab_get_env_key(PV_EFIAB_SWITCH_NAME);
+		bool again = tried && !strcmp(tried, pv_done);
+		free(tried);
+
+		if (again) {
+			pv_log(ERROR,
+			       "slot %c didn't boot after the last switch, "
+			       "running %s",
+			       inac_slot, slot_rev);
+		} else if (pv_efiab_set_env_key(PV_EFIAB_SWITCH_NAME,
+						(char *)pv_done) != 0) {
+			// without the guard a reboot could loop
+			pv_log(ERROR, "couldn't save %s, running %s",
+			       PV_EFIAB_SWITCH_NAME, slot_rev);
+		} else if (pv_efiab_switch_committed_esp(
+				   efiab.inactive, "commit didn't finish") !=
+			   0) {
+			pv_efiab_clear_switch();
 			pv_log(ERROR, "couldn't fix BootOrder, running %s",
 			       slot_rev);
+		}
 	}
 
 	// normal boot
 	if (strcmp(slot_rev, pv_done)) {
 		pv_log(WARN, "slot %c rev %s != committed %s, using slot rev",
 		       slot, slot_rev, pv_done);
-	} else if (pv_efiab_bootorder_sync() != 0) {
-		pv_log(WARN,
-		       "couldn't set BootOrder, slot %c may not boot first",
-		       slot);
+	} else {
+		pv_efiab_clear_switch();
+		if (pv_efiab_bootorder_sync() != 0)
+			pv_log(WARN,
+			       "couldn't set BootOrder, slot %c may not boot "
+			       "first",
+			       slot);
 	}
 
 	return pv_efiab_set_rev_out(pv_rev_out, slot_rev);
