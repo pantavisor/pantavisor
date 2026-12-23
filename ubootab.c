@@ -234,9 +234,10 @@ static int ubootab_init()
 	setup_fw_utils();
 
 	struct pv_mtd *a = pv_mtd_from_name(
-		pv_config_get_str(PV_BOOTLOADER_UBOOTAB_A_NAME));
+		pv_config_get_str(PV_BOOTLOADER_A_PART_NAME));
+
 	struct pv_mtd *b = pv_mtd_from_name(
-		pv_config_get_str(PV_BOOTLOADER_UBOOTAB_B_NAME));
+		pv_config_get_str(PV_BOOTLOADER_B_PART_NAME));
 
 	if (!a || !b) {
 		pv_log(WARN, "couldn't initialize bootloader");
