@@ -136,11 +136,12 @@ In this mode, both Pantavisor and GRUB will write and read to and from a file in
 In this mode, there is no bootloader: the UEFI firmware boots the [UKI](#boot-assets) of the [revision](revisions.md) straight from one of two EFI System Partitions, A and B. Pantavisor finds both partitions by their GPT partition name and keeps on each one the UKI and the revision it boots:
 
 ```
+EFI/BOOT/BOOT<arch>.EFI
 EFI/pantavisor/pv.efi
 pv_rev
 ```
 
-The partition holding the committed revision is also marked with an empty `pv_committed` file. If the EFI variables are lost, the firmware falls back to the factory UKI, and Pantavisor reboots from it into the marked partition before mounting any module. Factory images rely on the marker name and on the `pv_rev` variable with its namespace GUID, `77b4c26c-05c5-4236-aa90-a264a93883bb`, so these never change.
+The partition holding the committed revision is also marked with an empty `pv_committed` file. The committed partition also keeps a copy of its UKI in the removable-media path, `EFI/BOOT/BOOT<arch>.EFI` (`BOOTX64.EFI` on x86-64), copied again from the trail if it differs on every boot of that partition. If the EFI variables are lost, the firmware boots that copy, and Pantavisor restores `pv_rev` from the marked partition, rebooting into it first if the copy came from the other one. Factory images rely on the marker name and on the `pv_rev` variable with its namespace GUID, `77b4c26c-05c5-4236-aa90-a264a93883bb`, so these never change.
 
 To install an [update](updates.md), Pantavisor writes the new UKI and revision to the partition that does not hold the committed revision, and selects it for the next boot only with the `BootNext` EFI variable. Once the revision is [committed](updates.md#done), that partition moves to the front of `BootOrder`. If the new revision fails, the firmware falls back to `BootOrder`, which still starts the previous partition, and Pantavisor [rolls back](updates.md#error). If the partition it rolled back to doesn't hold the committed revision, Pantavisor reboots into the one that does, or stops if neither does. If the device boots the other partition while this one holds the committed revision, as after a power cut during the commit, Pantavisor moves the committed partition to the front of `BootOrder` and reboots into it. It does this once per committed revision: if the committed partition still doesn't boot, Pantavisor keeps running the revision that booted.
 
