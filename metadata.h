@@ -41,6 +41,7 @@
 #define DEVMETA_KEY_PV_DEVMODE "pantavisor.devmode"
 #define DEVMETA_KEY_PV_DEVMODE_ALLOWED "pantavisor.devmode.allowed"
 #define DEVMETA_KEY_PV_VERSION "pantavisor.version"
+#define DEVMETA_KEY_PV_BUILDINFO "pantavisor.buildinfo"
 #define DEVMETA_KEY_PH_ADDRESS "pantahub.address"
 #define DEVMETA_KEY_PV_UNAME "pantavisor.uname"
 #define DEVMETA_KEY_PV_TIME "time"

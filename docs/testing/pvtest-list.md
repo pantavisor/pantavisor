@@ -103,6 +103,7 @@ Local experience tests exercise Pantavisor features that operate without any clo
 | `local/control/container-status-fields` | `pid`, `started_at` (device uptime in seconds) and `restarts` of a container in `GET /containers`, and their absence after a stop | ✓ |
 | `local/control/pvcurl-slow-answer` | pvcurl waits for an answer that takes 7 seconds when given `--max-time`, and exits with 28 when the default 5 seconds run out | ✓ |
 | `local/control/status-codes` | HTTP status-code contract (commands, signals, drivers, buildinfo) | ✓ |
+| `local/control/buildinfo-devmeta` | `pantavisor.buildinfo` follows `/etc/build`: cut at 4096 bytes, removed when the file is gone | ✓ |
 | `local/control/staged-start` | STAGED via MOUNTED + lifecycle_goal: stage, API start/stop/start, reject start on plain MOUNTED, unknown lifecycle_goal falls back | ✓ |
 | `local/control/staged-static-ip` | STAGED container with a static IP in a pool: start, stop, start and restart keep its IP and never reboot | ✓ |
 | `local/control/cmd-rejections` | Commands are rejected in local mode, with remote control disabled by config and while an update is ongoing | |
