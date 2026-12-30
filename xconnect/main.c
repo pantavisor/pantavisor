@@ -16,6 +16,7 @@
 #include "utils/json.h"
 
 #include "include/xconnect.h"
+#include "include/pvx_names.h"
 
 #define PV_CTRL_SOCKET "/run/pantavisor/pv/pv-ctrl"
 // Reconcile interval backs off from MIN to MAX while the graph is steady
@@ -228,6 +229,7 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 			link->provider_pid &&
 			link->provider_pid != existing->provider_pid;
 		if (!cpid_changed && !ppid_changed) {
+			existing->seen = true;
 			pvx_link_free(link);
 			return;
 		}
@@ -261,15 +263,32 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		       link->consumer_pid, link->type, link->provider_socket,
 		       link->consumer_socket);
 
-	if (plugin->on_link_added(link) < 0) {
+	// a different start time afterwards means the pid was reused meanwhile
+	unsigned long long start =
+		link->consumer_pid > 0 ?
+			pvx_helper_pid_start(link->consumer_pid) :
+			0;
+	int rc = plugin->on_link_added(link);
+	const char *reason = "";
+
+	if (rc == PVX_ERR_NOT_SOCKET) {
+		reason = ": the path exists and is not a socket";
+	} else if (!rc && link->consumer_pid > 0 &&
+		   (!start ||
+		    pvx_helper_pid_start(link->consumer_pid) != start)) {
+		reason = ": the consumer process changed";
+		rc = -1;
+	}
+
+	if (rc < 0) {
 		g_unsettled = true;
 		// Log the first failure of a link, then only every Nth retry
 		if (!is_retry)
 			g_fail_repeat = 0;
 		if (g_fail_repeat++ % LINK_FAIL_LOG_EVERY == 0)
 			fprintf(stderr,
-				"Failed to add link for %s (attempt %u)\n",
-				link->name, g_fail_repeat);
+				"Failed to add link for %s (attempt %u)%s\n",
+				link->name, g_fail_repeat, reason);
 		snprintf(g_last_fail, sizeof(g_last_fail), "%s", key);
 		dl_list_del(&link->list);
 		pvx_link_free(link);
@@ -278,7 +297,53 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		if (is_retry)
 			g_last_fail[0] = '\0';
 		link->established = true;
+		link->seen = true;
+		link->consumer_start = start;
 		printf("Link established: %s/%s\n", link->consumer, link->name);
+	}
+}
+
+static bool same_path(const char *a, const char *b)
+{
+	char na[PATH_MAX];
+	char nb[PATH_MAX];
+
+	if (!pvx_path_normalize(a, na, sizeof(na)) ||
+	    !pvx_path_normalize(b, nb, sizeof(nb)))
+		return !strcmp(a, b);
+
+	return !strcmp(na, nb);
+}
+
+static bool path_in_use(const struct pvx_link *gone)
+{
+	struct pvx_link *link;
+	dl_list_for_each(link, &g_links, struct pvx_link, list)
+	{
+		if (link->seen && !strcmp(link->consumer, gone->consumer) &&
+		    same_path(link->consumer_socket, gone->consumer_socket))
+			return true;
+	}
+	return false;
+}
+
+// Drop every link that the graph no longer lists
+static void remove_stale_links(void)
+{
+	struct pvx_link *link, *tmp;
+	dl_list_for_each_safe(link, tmp, &g_links, struct pvx_link, list)
+	{
+		if (link->seen)
+			continue;
+
+		g_unsettled = true;
+		printf("Removing link %s/%s (%s)\n", link->consumer, link->name,
+		       link->consumer_socket);
+		dl_list_del(&link->list);
+		// only links with a listener put a socket in the consumer
+		if (link->listener && !path_in_use(link))
+			pvx_helper_remove_unix_socket(link);
+		pvx_link_free(link);
 	}
 }
 
@@ -312,12 +377,20 @@ static bool reconcile_graph(const char *json, bool changed)
 		return false;
 	}
 
+	struct pvx_link *link;
+	dl_list_for_each(link, &g_links, struct pvx_link, list)
+	{
+		link->seen = false;
+	}
+
 	for (int i = 0; items[i]; i++) {
 		jsmntok_t *itok = items[i];
 		int obj_tokc = items[i + 1] ? items[i + 1] - items[i] :
 					      (tokv + tokc) - itok;
 		reconcile_link(json, itok, obj_tokc);
 	}
+
+	remove_stale_links();
 
 	jsmnutil_tokv_free(items);
 	free(tokv);

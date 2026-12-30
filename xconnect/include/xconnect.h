@@ -49,6 +49,12 @@ struct pvx_link {
 	struct evconnlistener *listener;
 	void *plugin_data;
 	bool established; // Track if link setup completed
+	bool seen; // still in the graph on the current reconcile
+	// tells the consumer apart from a later process with the same pid
+	unsigned long long consumer_start;
+	// the socket file placed in the consumer, 0 if none
+	unsigned long long socket_dev;
+	unsigned long long socket_ino;
 	struct dl_list list;
 };
 
@@ -75,7 +81,12 @@ extern int pvx_debug;
 struct event_base *pvx_get_base(void);
 // Reconcile soon and reset the backoff (e.g. a provider went away)
 void pvx_reconcile_kick(void);
-int pvx_helper_inject_unix_socket(const char *path, int pid);
+// the consumer path holds a file that is not a socket
+#define PVX_ERR_NOT_SOCKET (-2)
+// Returns the listening fd, -1 or PVX_ERR_NOT_SOCKET
+int pvx_helper_inject_unix_socket(struct pvx_link *link);
+unsigned long long pvx_helper_pid_start(int pid);
+void pvx_helper_remove_unix_socket(const struct pvx_link *link);
 int pvx_helper_inject_devnode(const char *target_path, int consumer_pid,
 			      const char *source_path, int provider_pid);
 

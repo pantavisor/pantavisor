@@ -107,8 +107,7 @@ static int unix_on_link_added(struct pvx_link *link)
 	if (link->consumer_pid > 0) {
 		xc_debug("%s: Injecting socket %s into pid %d\n", MODULE_NAME,
 			 link->consumer_socket, link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link->consumer_socket,
-						   link->consumer_pid);
+		fd = pvx_helper_inject_unix_socket(link);
 	} else {
 		// Host-side listener
 		fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -124,7 +123,7 @@ static int unix_on_link_added(struct pvx_link *link)
 	}
 
 	if (fd < 0)
-		return -1;
+		return fd;
 
 	link->listener =
 		evconnlistener_new(base, unix_on_accept, link,
