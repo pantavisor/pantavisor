@@ -58,6 +58,7 @@
 #include "daemons.h"
 #include "dbus_daemon.h"
 #include "utils/fs.h"
+#include "xconnect/include/pvx_names.h"
 
 #define MODULE_NAME "state"
 #define pv_log(level, msg, ...)                                                \
@@ -759,7 +760,8 @@ static int pv_state_validate_services(struct pv_state *s)
 		dl_list_for_each_safe(svc, tmp_svc, &p->services,
 				      struct pv_platform_service, list)
 		{
-			if (svc->type != DRIVER_REQUIRED)
+			// a class entry may match nothing, also under "required"
+			if (svc->type != DRIVER_REQUIRED || svc->class_name)
 				continue;
 #ifdef PANTAVISOR_XCONNECT_DBUS_SYSTEMBUS
 			// The hosted system bus is provided by pantavisor itself
@@ -2088,6 +2090,265 @@ static const char *pvx_svc_type_to_str(service_type_t type)
 	}
 }
 
+// class_name is NULL for links to a service the consumer asked for by name
+static void xconnect_graph_add_link(struct pv_json_ser *js,
+				    struct pv_platform *cp,
+				    struct pv_platform *pp,
+				    struct pv_platform_service_export *exp,
+				    const char *role, const char *interface,
+				    const char *target, const char *class_name)
+{
+	pv_json_ser_object(js);
+	{
+		pv_json_ser_key(js, "consumer");
+		pv_json_ser_string(js, cp->name);
+		pv_json_ser_key(js, "consumer_pid");
+		pv_json_ser_number(js, cp->init_pid);
+		pv_json_ser_key(js, "provider");
+		pv_json_ser_string(js, pp->name);
+		pv_json_ser_key(js, "provider_pid");
+		pv_json_ser_number(js, pp->init_pid);
+		pv_json_ser_key(js, "name");
+		pv_json_ser_string(js, exp->name);
+		pv_json_ser_key(js, "type");
+		pv_json_ser_string(js, pvx_svc_type_to_str(exp->svc_type));
+		pv_json_ser_key(js, "role");
+		pv_json_ser_string(js, role ? role : "any");
+		pv_json_ser_key(js, "interface");
+		pv_json_ser_string(
+			js, interface ? interface :
+					pvx_svc_type_to_str(exp->svc_type));
+		pv_json_ser_key(js, "target");
+		pv_json_ser_string(js, target);
+		pv_json_ser_key(js, "socket");
+		pv_json_ser_string(js, exp->socket);
+		if (class_name) {
+			pv_json_ser_key(js, "class");
+			pv_json_ser_string(js, class_name);
+		}
+	}
+	pv_json_ser_object_pop(js);
+}
+
+static bool xconnect_name_exported_elsewhere(struct pv_state *s,
+					     struct pv_platform *pp,
+					     const char *name)
+{
+	struct pv_platform *p, *p_tmp;
+	dl_list_for_each_safe(p, p_tmp, &s->platforms, struct pv_platform, list)
+	{
+		struct pv_platform_service_export *exp, *exp_tmp;
+
+		if (p == pp)
+			continue;
+		dl_list_for_each_safe(exp, exp_tmp, &p->service_exports,
+				      struct pv_platform_service_export, list)
+		{
+			if (exp->name && !strcmp(exp->name, name))
+				return true;
+		}
+	}
+	return false;
+}
+
+// pv-xconnect places a listening socket, so other types cannot be linked
+static bool xconnect_is_socket_type(service_type_t type)
+{
+	return type == SVC_TYPE_REST || type == SVC_TYPE_UNIX ||
+	       type == SVC_TYPE_DBUS || type == SVC_TYPE_WAYLAND;
+}
+
+// init_pid of a stopped container is stale, so check the status
+static bool xconnect_is_running(struct pv_platform *p)
+{
+	return pv_platform_is_started(p) || pv_platform_is_ready(p);
+}
+
+// True if a requirement of the consumer already covers this name or path
+static bool xconnect_consumer_has_own(struct pv_platform *cp, const char *name,
+				      const char *target)
+{
+	char norm[PATH_MAX];
+	struct pv_platform_service *svc, *svc_tmp;
+	dl_list_for_each_safe(svc, svc_tmp, &cp->services,
+			      struct pv_platform_service, list)
+	{
+		if (svc->class_name)
+			continue;
+		// pv-xconnect uses interface as the path when there is no target
+		const char *path = svc->target && svc->target[0] ?
+					   svc->target :
+					   svc->interface;
+
+		if (svc->name && !strcmp(svc->name, name))
+			return true;
+		if (!path)
+			continue;
+		// a path that cannot be compared is treated as taken
+		if (!pvx_path_normalize(path, norm, sizeof(norm)) ||
+		    !strcmp(norm, target))
+			return true;
+	}
+	return false;
+}
+
+// Class links only go into PVX_SERVICES_DIR, which a target may name
+static bool xconnect_class_target_ok(const struct pv_platform_service *svc)
+{
+	char norm[PATH_MAX];
+
+	return !svc->target ||
+	       (pvx_path_normalize(svc->target, norm, sizeof(norm)) &&
+		!strcmp(norm, PVX_SERVICES_DIR));
+}
+
+static void xconnect_log_bad_class_targets(struct pv_state *s)
+{
+	struct pv_platform *p, *p_tmp;
+	dl_list_for_each_safe(p, p_tmp, &s->platforms, struct pv_platform, list)
+	{
+		struct pv_platform_service *svc, *svc_tmp;
+		dl_list_for_each_safe(svc, svc_tmp, &p->services,
+				      struct pv_platform_service, list)
+		{
+			if (!svc->class_name || svc->class_logged ||
+			    xconnect_class_target_ok(svc))
+				continue;
+			pv_log(WARN,
+			       "ignoring class '%s' entry of '%s': target is not " PVX_SERVICES_DIR,
+			       svc->class_name, p->name);
+			svc->class_logged = true;
+		}
+	}
+}
+
+// The first entry of cp that accepts this export
+static struct pv_platform_service *
+xconnect_class_entry(struct pv_platform *cp,
+		     struct pv_platform_service_export *exp)
+{
+	struct pv_platform_service *svc, *svc_tmp;
+	dl_list_for_each_safe(svc, svc_tmp, &cp->services,
+			      struct pv_platform_service, list)
+	{
+		if (svc->class_name &&
+		    !strcmp(svc->class_name, exp->class_name) &&
+		    (!svc->has_type || svc->svc_type == exp->svc_type) &&
+		    xconnect_class_target_ok(svc))
+			return svc;
+	}
+	return NULL;
+}
+
+// True if an earlier export of pp already gives cp a link with this name
+static bool xconnect_linked_before(struct pv_platform *cp,
+				   struct pv_platform *pp,
+				   struct pv_platform_service_export *exp)
+{
+	struct pv_platform_service_export *e, *e_tmp;
+	dl_list_for_each_safe(e, e_tmp, &pp->service_exports,
+			      struct pv_platform_service_export, list)
+	{
+		if (e == exp)
+			break;
+		if (e->class_name && e->name && e->socket &&
+		    xconnect_is_socket_type(e->svc_type) &&
+		    !strcmp(e->name, exp->name) && xconnect_class_entry(cp, e))
+			return true;
+	}
+	return false;
+}
+
+static bool
+xconnect_export_can_be_linked(struct pv_state *s, struct pv_platform *pp,
+			      struct pv_platform_service_export *exp)
+{
+	const char *why = NULL;
+
+	if (!pvx_service_name_is_plain(exp->name))
+		why = "not a plain file name";
+	else if (xconnect_name_exported_elsewhere(s, pp, exp->name))
+		why = "another container exports it too";
+	else if (!xconnect_is_socket_type(exp->svc_type))
+		why = "type has no socket";
+
+	if (why && !exp->class_logged) {
+		pv_log(WARN, "no class links to '%s' from '%s': %s", exp->name,
+		       pp->name, why);
+		exp->class_logged = true;
+	}
+
+	return !why;
+}
+
+static void
+xconnect_graph_add_export_links(struct pv_json_ser *js, struct pv_state *s,
+				struct pv_platform *pp,
+				struct pv_platform_service_export *exp)
+{
+	char target[PATH_MAX];
+
+	// without a provider pid pv-xconnect would use the path on the host
+	if (!xconnect_is_running(pp))
+		return;
+
+	snprintf(target, sizeof(target), PVX_SERVICES_DIR "/%s.sock",
+		 exp->name);
+
+	struct pv_platform *cp, *cp_tmp;
+	dl_list_for_each_safe(cp, cp_tmp, &s->platforms, struct pv_platform,
+			      list)
+	{
+		if (cp == pp || !xconnect_is_running(cp))
+			continue;
+
+		struct pv_platform_service *svc = xconnect_class_entry(cp, exp);
+		if (!svc || xconnect_consumer_has_own(cp, exp->name, target) ||
+		    xconnect_linked_before(cp, pp, exp))
+			continue;
+
+		xconnect_graph_add_link(js, cp, pp, exp, svc->role, NULL,
+					target, exp->class_name);
+	}
+}
+
+// Each class export costs a socket per consumer and a listener in pv-xconnect
+#define XCONNECT_CLASS_EXPORTS_MAX 32
+
+static void xconnect_graph_add_class_links(struct pv_json_ser *js,
+					   struct pv_state *s)
+{
+	xconnect_log_bad_class_targets(s);
+
+	struct pv_platform *pp, *pp_tmp;
+	dl_list_for_each_safe(pp, pp_tmp, &s->platforms, struct pv_platform,
+			      list)
+	{
+		int count = 0;
+		struct pv_platform_service_export *exp, *exp_tmp;
+		dl_list_for_each_safe(exp, exp_tmp, &pp->service_exports,
+				      struct pv_platform_service_export, list)
+		{
+			// exports that get no link do not count against the cap
+			if (!exp->class_name || !exp->name || !exp->socket ||
+			    !xconnect_export_can_be_linked(s, pp, exp))
+				continue;
+			if (++count > XCONNECT_CLASS_EXPORTS_MAX) {
+				if (!exp->class_logged) {
+					pv_log(WARN,
+					       "'%s' has more than %d services with a class: only the first %d get class links",
+					       pp->name,
+					       XCONNECT_CLASS_EXPORTS_MAX,
+					       XCONNECT_CLASS_EXPORTS_MAX);
+					exp->class_logged = true;
+				}
+				break;
+			}
+			xconnect_graph_add_export_links(js, s, pp, exp);
+		}
+	}
+}
+
 char *pv_state_get_xconnect_graph_json(struct pv_state *s)
 {
 	struct pv_json_ser js;
@@ -2182,83 +2443,19 @@ char *pv_state_get_xconnect_graph_json(struct pv_state *s)
 						if (svc->name && exp->name &&
 						    !strcmp(svc->name,
 							    exp->name)) {
-							pv_json_ser_object(&js);
-							{
-								pv_json_ser_key(
-									&js,
-									"consumer");
-								pv_json_ser_string(
-									&js,
-									cp->name);
-								pv_json_ser_key(
-									&js,
-									"consumer_pid");
-								pv_json_ser_number(
-									&js,
-									cp->init_pid);
-								pv_json_ser_key(
-									&js,
-									"provider");
-								pv_json_ser_string(
-									&js,
-									pp->name);
-								pv_json_ser_key(
-									&js,
-									"provider_pid");
-								pv_json_ser_number(
-									&js,
-									pp->init_pid);
-								pv_json_ser_key(
-									&js,
-									"name");
-								pv_json_ser_string(
-									&js,
-									svc->name);
-								pv_json_ser_key(
-									&js,
-									"type");
-								pv_json_ser_string(
-									&js,
-									pvx_svc_type_to_str(
-										exp->svc_type));
-								pv_json_ser_key(
-									&js,
-									"role");
-								pv_json_ser_string(
-									&js,
-									svc->role ?
-										svc->role :
-										"any");
-								pv_json_ser_key(
-									&js,
-									"interface");
-								pv_json_ser_string(
-									&js,
-									svc->interface ?
-										svc->interface :
-										pvx_svc_type_to_str(
-											exp->svc_type));
-								pv_json_ser_key(
-									&js,
-									"target");
-								pv_json_ser_string(
-									&js,
-									svc->target);
-								pv_json_ser_key(
-									&js,
-									"socket");
-								pv_json_ser_string(
-									&js,
-									exp->socket);
-							}
-							pv_json_ser_object_pop(
-								&js);
+							xconnect_graph_add_link(
+								&js, cp, pp,
+								exp, svc->role,
+								svc->interface,
+								svc->target,
+								NULL);
 						}
 					}
 				}
 			}
 		}
 	}
+	xconnect_graph_add_class_links(&js, s);
 	pv_json_ser_array_pop(&js);
 	return pv_json_ser_str(&js);
 }

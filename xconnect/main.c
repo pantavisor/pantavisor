@@ -116,6 +116,25 @@ static void pvx_link_free(struct pvx_link *link)
 	free(link);
 }
 
+// A class link may only use its fixed path in the consumer
+static bool class_link_allowed(const char *json, jsmntok_t *itok, int obj_tokc,
+			       const struct pvx_link *link)
+{
+	char path[PATH_MAX];
+	char *class_name =
+		pv_json_get_value_toplevel(json, "class", itok, obj_tokc);
+	bool by_class = class_name != NULL;
+	free(class_name);
+
+	if (!by_class)
+		return true;
+	if (!pvx_service_name_is_plain(link->name))
+		return false;
+
+	snprintf(path, sizeof(path), PVX_SERVICES_DIR "/%s.sock", link->name);
+	return !strcmp(path, link->consumer_socket);
+}
+
 static int parse_pid_field(const char *json, const char *key, jsmntok_t *tokv,
 			   int tokc)
 {
@@ -210,6 +229,13 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	struct pvx_link *link = parse_link(json, itok, obj_tokc, plugin);
 	if (!link)
 		return;
+
+	if (!class_link_allowed(json, itok, obj_tokc, link)) {
+		xc_debug("Refusing link %s/%s -> %s\n", link->consumer,
+			 link->name, link->consumer_socket);
+		pvx_link_free(link);
+		return;
+	}
 
 	struct pvx_link *existing =
 		find_link(link->consumer, link->name, link->consumer_socket);

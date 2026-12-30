@@ -416,6 +416,7 @@ void pv_platform_free(struct pv_platform *p)
 			free(s->interface);
 		if (s->target)
 			free(s->target);
+		free(s->class_name);
 		free(s);
 	}
 	dl_list_init(&p->services);
@@ -437,6 +438,7 @@ void pv_platform_free(struct pv_platform *p)
 		for (int i = 0; i < se->allow_count; i++)
 			free(se->allow[i]);
 		free(se->allow);
+		free(se->class_name);
 		free(se);
 	}
 	dl_list_init(&p->service_exports);
@@ -1799,9 +1801,30 @@ void pv_platform_add_service(struct pv_platform *p, plat_service_t type,
 	dl_list_add_tail(&p->services, &s->list);
 }
 
+void pv_platform_add_class_service(struct pv_platform *p, plat_service_t type,
+				   service_type_t svc_type, bool has_type,
+				   char *class_name, char *role, char *target)
+{
+	struct pv_platform_service *s =
+		calloc(1, sizeof(struct pv_platform_service));
+	if (!s)
+		return;
+
+	s->type = type;
+	s->svc_type = svc_type;
+	s->has_type = has_type;
+	s->class_name = strdup(class_name);
+	if (role)
+		s->role = strdup(role);
+	if (target)
+		s->target = strdup(target);
+	dl_list_init(&s->list);
+	dl_list_add_tail(&p->services, &s->list);
+}
+
 void pv_platform_add_service_export(struct pv_platform *p,
 				    service_type_t svc_type, char *name,
-				    char *socket)
+				    char *socket, char *class_name)
 {
 	struct pv_platform_service_export *se =
 		calloc(1, sizeof(struct pv_platform_service_export));
@@ -1813,6 +1836,9 @@ void pv_platform_add_service_export(struct pv_platform *p,
 		se->name = strdup(name);
 	if (socket)
 		se->socket = strdup(socket);
+	// an empty class is no class
+	if (class_name && class_name[0])
+		se->class_name = strdup(class_name);
 	dl_list_init(&se->list);
 	dl_list_add_tail(&p->service_exports, &se->list);
 }

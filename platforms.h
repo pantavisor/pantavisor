@@ -88,6 +88,11 @@ struct pv_platform_service {
 	char *role;
 	char *interface;
 	char *target;
+	// set on an entry without name: link every export of this class
+	char *class_name;
+	bool has_type;
+	// the graph is rebuilt on every poll, so log only once
+	bool class_logged;
 	struct dl_list list;
 };
 
@@ -104,6 +109,10 @@ struct pv_platform_service_export {
 	char *role;
 	char **allow;
 	int allow_count;
+	// consumers that accept this class get a link
+	char *class_name;
+	// the graph is rebuilt on every poll, so log only once
+	bool class_logged;
 	struct dl_list list;
 };
 typedef enum {
@@ -219,9 +228,12 @@ void pv_platform_add_driver(struct pv_platform *p, plat_driver_t type,
 void pv_platform_add_service(struct pv_platform *p, plat_service_t type,
 			     service_type_t svc_type, char *name, char *role,
 			     char *interface, char *target);
+void pv_platform_add_class_service(struct pv_platform *p, plat_service_t type,
+				   service_type_t svc_type, bool has_type,
+				   char *class_name, char *role, char *target);
 void pv_platform_add_service_export(struct pv_platform *p,
 				    service_type_t svc_type, char *name,
-				    char *socket);
+				    char *socket, char *class_name);
 void pv_platform_add_service_owns(struct pv_platform *p,
 				  service_type_t svc_type, const char *bus,
 				  const char *owns, const char *role,

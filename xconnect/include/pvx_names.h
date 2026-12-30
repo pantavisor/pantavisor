@@ -26,6 +26,19 @@
 #include <string.h>
 
 // Shared by pantavisor and pv-xconnect
+#define PVX_SERVICES_DIR "/run/pv/services"
+#define PVX_SERVICE_NAME_MAX 64
+
+// The name becomes a file name inside another container
+static inline bool pvx_service_name_is_plain(const char *name)
+{
+	size_t len = name ? strlen(name) : 0;
+
+	return len > 0 && len <= PVX_SERVICE_NAME_MAX && name[0] != '.' &&
+	       strspn(name, "abcdefghijklmnopqrstuvwxyz"
+			    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+			    "0123456789._-") == len;
+}
 
 // Writes path with "//" and "/./" collapsed. False if it has a ".." part
 static inline bool pvx_path_normalize(const char *path, char *out, size_t size)
