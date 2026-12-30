@@ -246,6 +246,7 @@ Under the `services` key in `run.json`.
     *   `target`: Path where Pantavisor should inject the socket/resource.
     *   `role`: Masquerade as this role when connecting.
     *   `interface`: Protocol-specific identifier.
+    *   `class`: In an entry without `name`: get every service of this class. See [xconnect](pantavisor-xconnect.md#linking-services-by-class).
 
 ---
 
@@ -256,7 +257,20 @@ Declares services this container provides to others.
 | Key | Value Type | Description |
 |:---|:---|:---|
 | `#spec` | string | Must be `"service-manifest-xconnect@1"`. |
-| `services` | array | List of service objects (`name`, `type`, `socket`). |
+| `services` | array | List of service objects (`name`, `type`, `socket`, and optionally `class`). |
+
+A consumer with a `services.optional` entry in `run.json` that has this `class`
+and no `name` gets the service at `/run/pv/services/<name>.sock`:
+
+```json
+{"name": "foo-ui", "type": "rest", "socket": "/run/foo/ui.sock", "class": "app-ui"}
+```
+
+```json
+"services": {"optional": [{"class": "app-ui", "type": "rest"}]}
+```
+
+See [xconnect](pantavisor-xconnect.md#linking-services-by-class) for all the rules.
 
 ---
 
