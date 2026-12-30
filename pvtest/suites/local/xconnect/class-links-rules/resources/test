@@ -1,0 +1,198 @@
+#!/bin/sh
+#
+# xconnect links by class: the cases around them.
+#
+# pv-example-rest-client requires "network-manager" itself, with role
+# nm-client, and accepts the class "app-ui". The first revision adds
+# pv-example-rest-server-class, which exports "example-ui" in that class, and
+# changes the services.json of pv-example-rest-server:
+#   network-manager  is put in the class too
+#   rest-ui          second provider of the class
+#   shared           in the class, and exported by both providers
+#   ../escape        in the class, not a plain file name
+#   screen           in the class, of type drm
+#   number, empty    have a "class" that is not a string, or empty
+#   extra-ui         in class "name", which the client does not accept yet
+#   typed-ui, plain-ui, slashed-ui  for entries of the second revision
+# The first revision also makes pv-example-rest-server accept "app-ui", the
+# class it exports itself. The second revision adds entries to the run.json of
+# the client: two for class "name" with different roles, one with another type,
+# two with other spellings of the target, one with a target outside
+# /run/pv/services, one for a class nobody exports and one with a number as
+# class. The third revision gives pv-example-rest-server-class 40 more
+# services with a class, of which only the first 32 in the file count.
+# jq -S writes "class" before the other keys, and "name" is used as a class.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+client=pv-example-rest-client
+provider=pv-example-rest-server
+other=pv-example-rest-server-class
+
+container_pid() {
+	pv_exec lxc-info -P /usr/var/lib/lxc -n "$1" -p 2>/dev/null | awk '{print $2}' | tr -d '\r'
+}
+
+identity() {
+	pventer -c "$client" curl -s -m 5 --unix-socket "/run/pv/services/$1.sock" http://localhost/info 2>/dev/null \
+		| grep -o '"role": "[^"]*", "client": "[^"]*"'
+}
+
+wait_for_answer() {
+	i=0
+	while [ $i -lt 60 ]; do
+		[ -n "$(identity "$1")" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: no answer through $1" >&2
+	exit 1
+}
+
+links() {
+	pvcontrol graph ls | tr -d '\r' \
+		| jq -M -c --arg c "$client" '[.[] | select(.consumer == $c)
+			| {provider, name, type, socket, role, target, class}]
+			| sort_by(.name) | .[]'
+}
+
+post_revision() {
+	pvr add . > /dev/null 2>&1
+	pvr commit -m "$1" > /dev/null 2>&1
+	pvr post --rev "locals/$1" > /dev/null 2>&1
+	wait_for_revision_state "locals/$1" "UPDATED" > /dev/null 2>&1 \
+		|| { echo "ERROR: timeout waiting for locals/$1 to reach UPDATED" >&2; exit 1; }
+}
+
+# Edit a services.json with a jq filter, keys sorted
+edit_services() {
+	file="$1/services.json"
+	jq -M -S "$2" "$file" > services.json.new \
+		|| { echo "ERROR: could not edit $file" >&2; exit 1; }
+	mv services.json.new "$file"
+}
+
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout"
+
+wait_for_answer network-manager
+pid=$(container_pid "$client")
+[ -n "$pid" ] || { echo "ERROR: $client is not running" >&2; exit 1; }
+provider_pid=$(container_pid "$provider")
+[ -n "$provider_pid" ] || { echo "ERROR: $provider is not running" >&2; exit 1; }
+
+tarball="${PVTEST_ROOT:-/work}/local/common/tarballs/$other.pvrexport.tgz"
+extract_dir="$(mktemp -d)"
+tar xzf "$tarball" -C "$extract_dir" > /dev/null 2>&1 \
+	|| { echo "ERROR: failed to extract $tarball" >&2; exit 1; }
+pvr merge "$extract_dir" > /dev/null 2>&1 \
+	|| { echo "ERROR: pvr merge failed for $tarball" >&2; exit 1; }
+pvr checkout > /dev/null 2>&1
+
+edit_services "$provider" '
+	def svc(n): {name: n, type: "rest", socket: "/run/nm/api.sock"};
+	.services[0].class = "app-ui"
+	| .services += [
+		svc("rest-ui") + {class: "app-ui"},
+		svc("shared") + {class: "app-ui"},
+		svc("../escape") + {class: "app-ui"},
+		svc("screen") + {type: "drm", class: "app-ui"},
+		svc("number") + {class: 7},
+		svc("empty") + {class: ""},
+		svc("extra-ui") + {class: "name"},
+		svc("typed-ui") + {class: "typed"},
+		svc("plain-ui") + {class: "plain"},
+		svc("slashed-ui") + {class: "slashed"}
+	]'
+jq -M '.services.optional += [{class: "app-ui"}]' "$provider/run.json" > run.json.new \
+	|| { echo "ERROR: could not edit $provider/run.json" >&2; exit 1; }
+mv run.json.new "$provider/run.json"
+edit_services "$other" '
+	.services += [{name: "shared", type: "rest", socket: "/run/nm/api.sock"}]'
+
+post_revision class-rules
+wait_for_answer example-ui
+wait_for_answer rest-ui
+wait_for_answer network-manager
+
+echo "== the revision is applied =="
+echo "client kept its pid: $([ "$(container_pid "$client")" = "$pid" ] && echo yes || echo no)"
+new_provider_pid=$(container_pid "$provider")
+echo "provider restarted: $([ -n "$new_provider_pid" ] && [ "$new_provider_pid" != "$provider_pid" ] && echo yes || echo no)"
+
+echo "== links of the client =="
+links
+echo "== links of $provider, which accepts its own class =="
+pvcontrol graph ls | tr -d '\r' \
+	| jq -M -c --arg c "$provider" '[.[] | select(.consumer == $c) | {provider, name}]
+		| sort_by(.name) | .[]'
+
+echo "== sockets in the client =="
+pventer -c "$client" ls /run/pv/services | tr -d '\r'
+echo "files named escape in /run/pv: $(pventer -c "$client" ls /run/pv | grep -c escape)"
+
+echo "== requests =="
+echo "network-manager: $(identity network-manager)"
+echo "example-ui: $(identity example-ui)"
+echo "rest-ui: $(identity rest-ui)"
+
+log_root=$(pvcontrol conf ls | jq -r '.[] | select(.key == "PV_LOG_DIR") | .value')
+
+# Say whether the pantavisor log of one of the revisions in $1 holds the line $2
+logged() {
+	for rev in $1; do
+		pv_fetch_file "${log_root%/}/locals/$rev/pantavisor/pantavisor.log" "$checkout/../$rev.log"
+		grep -qF "$2" "$checkout/../$rev.log" && { echo "logged: $2"; return; }
+	done
+	echo "NOT logged: $2"
+}
+
+echo "== warnings =="
+logged class-rules "no class links to 'shared' from '$provider': another container exports it too"
+logged class-rules "no class links to '../escape' from '$provider': not a plain file name"
+logged class-rules "no class links to 'screen' from '$provider': type has no socket"
+# every reading of the graph builds it again
+pvcontrol graph ls > /dev/null
+pvcontrol graph ls > /dev/null
+pv_fetch_file "${log_root%/}/locals/class-rules/pantavisor/pantavisor.log" "$checkout/../once.log"
+echo "lines warning about 'shared': $(grep -cF "no class links to 'shared'" "$checkout/../once.log")"
+
+echo "== the client accepts more classes =="
+jq -M '.services.required += [
+		{class: "name", type: "rest", role: "viewer"},
+		{class: "nobody-exports-this"},
+		{class: 7}
+	]
+	| .services.optional += [
+		{class: "name", role: "second"},
+		{class: "typed", type: "unix"},
+		{class: "plain", target: "/run/pv/services"},
+		{class: "slashed", target: "//run/pv/./services/"},
+		{class: "app-ui", target: "/tmp/"}
+	]' "$client/run.json" > run.json.new \
+	|| { echo "ERROR: could not edit run.json" >&2; exit 1; }
+mv run.json.new "$client/run.json"
+post_revision class-accept
+wait_for_answer extra-ui
+wait_for_answer plain-ui
+wait_for_answer slashed-ui
+wait_for_answer example-ui
+new_pid=$(container_pid "$client")
+echo "client restarted: $([ -n "$new_pid" ] && [ "$new_pid" != "$pid" ] && echo yes || echo no)"
+links
+echo "extra-ui: $(identity extra-ui)"
+logged class-accept "ignoring class 'app-ui' entry of '$client': target is not /run/pv/services"
+# the new run.json is first read while the previous revision still runs
+logged "class-rules class-accept" "ignoring a service entry of '$client' without name: class is not a non-empty string"
+
+echo "== more than 32 services with a class =="
+edit_services "$other" '
+	.services += [range(1; 41)
+		| {name: "many-\(. + 100)", type: "rest", socket: "/run/nm/api.sock", class: "app-ui"}]'
+post_revision class-many
+wait_for_answer many-131
+echo "links from $other: $(links | grep -c "\"provider\":\"$other\"")"
+echo "last linked: $(links | grep -o '"name":"many-[0-9]*"' | tail -1)"
+echo "sockets in the client from $other: $(pventer -c "$client" ls /run/pv/services | grep -cE '^(many-|example-ui)')"
+logged class-many "'$other' has more than 32 services with a class: only the first 32 get class links"

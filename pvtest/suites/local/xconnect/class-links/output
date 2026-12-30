@@ -1,0 +1,23 @@
+== before the provider is added ==
+network-manager.sock
+== add the provider ==
+client kept its pid: yes
+example-ui.sock
+network-manager.sock
+example-ui: "role": "any", "client": "pv-example-rest-client"
+network-manager: "role": "nm-client", "client": "pv-example-rest-client"
+{"consumer":"pv-example-rest-client","provider":"pv-example-rest-server-class","name":"example-ui","role":"any","target":"/run/pv/services/example-ui.sock","class":"app-ui"}
+{"consumer":"pv-example-rest-client","provider":"pv-example-rest-server","name":"network-manager","role":"nm-client","target":"/run/pv/services/network-manager.sock","class":null}
+== restart the consumer ==
+example-ui: "role": "any", "client": "pv-example-rest-client"
+== stop the provider ==
+client kept its pid: yes
+network-manager.sock
+== start the provider ==
+client kept its pid: yes
+example-ui: "role": "any", "client": "pv-example-rest-client"
+== remove the provider ==
+client kept its pid: yes
+network-manager.sock
+network-manager: "role": "nm-client", "client": "pv-example-rest-client"
+{"consumer":"pv-example-rest-client","provider":"pv-example-rest-server","name":"network-manager","role":"nm-client","target":"/run/pv/services/network-manager.sock","class":null}

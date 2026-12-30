@@ -1,0 +1,39 @@
+== the revision is applied ==
+client kept its pid: yes
+provider restarted: yes
+== links of the client ==
+{"provider":"pv-example-rest-server-class","name":"example-ui","type":"rest","socket":"/run/nm/api.sock","role":"any","target":"/run/pv/services/example-ui.sock","class":"app-ui"}
+{"provider":"pv-example-rest-server","name":"network-manager","type":"rest","socket":"/run/nm/api.sock","role":"nm-client","target":"/run/pv/services/network-manager.sock","class":null}
+{"provider":"pv-example-rest-server","name":"rest-ui","type":"rest","socket":"/run/nm/api.sock","role":"any","target":"/run/pv/services/rest-ui.sock","class":"app-ui"}
+== links of pv-example-rest-server, which accepts its own class ==
+{"provider":"pv-example-rest-server-class","name":"example-ui"}
+== sockets in the client ==
+example-ui.sock
+network-manager.sock
+rest-ui.sock
+files named escape in /run/pv: 0
+== requests ==
+network-manager: "role": "nm-client", "client": "pv-example-rest-client"
+example-ui: "role": "any", "client": "pv-example-rest-client"
+rest-ui: "role": "any", "client": "pv-example-rest-client"
+== warnings ==
+logged: no class links to 'shared' from 'pv-example-rest-server': another container exports it too
+logged: no class links to '../escape' from 'pv-example-rest-server': not a plain file name
+logged: no class links to 'screen' from 'pv-example-rest-server': type has no socket
+lines warning about 'shared': 1
+== the client accepts more classes ==
+client restarted: yes
+{"provider":"pv-example-rest-server-class","name":"example-ui","type":"rest","socket":"/run/nm/api.sock","role":"any","target":"/run/pv/services/example-ui.sock","class":"app-ui"}
+{"provider":"pv-example-rest-server","name":"extra-ui","type":"rest","socket":"/run/nm/api.sock","role":"viewer","target":"/run/pv/services/extra-ui.sock","class":"name"}
+{"provider":"pv-example-rest-server","name":"network-manager","type":"rest","socket":"/run/nm/api.sock","role":"nm-client","target":"/run/pv/services/network-manager.sock","class":null}
+{"provider":"pv-example-rest-server","name":"plain-ui","type":"rest","socket":"/run/nm/api.sock","role":"any","target":"/run/pv/services/plain-ui.sock","class":"plain"}
+{"provider":"pv-example-rest-server","name":"rest-ui","type":"rest","socket":"/run/nm/api.sock","role":"any","target":"/run/pv/services/rest-ui.sock","class":"app-ui"}
+{"provider":"pv-example-rest-server","name":"slashed-ui","type":"rest","socket":"/run/nm/api.sock","role":"any","target":"/run/pv/services/slashed-ui.sock","class":"slashed"}
+extra-ui: "role": "viewer", "client": "pv-example-rest-client"
+logged: ignoring class 'app-ui' entry of 'pv-example-rest-client': target is not /run/pv/services
+logged: ignoring a service entry of 'pv-example-rest-client' without name: class is not a non-empty string
+== more than 32 services with a class ==
+links from pv-example-rest-server-class: 32
+last linked: "name":"many-131"
+sockets in the client from pv-example-rest-server-class: 32
+logged: 'pv-example-rest-server-class' has more than 32 services with a class: only the first 32 get class links

@@ -116,7 +116,9 @@ Local experience tests exercise Pantavisor features that operate without any clo
 |------|-------------|------|
 | `local/xconnect/unix-sockets` | Unix Sockets (UDS proxying) | |
 | `local/xconnect/rest-over-uds` | REST-over-UDS: `X-PV-Client` and `X-PV-Role` injected into every request, also on a kept-alive connection and after request bodies, forged ones replaced | |
-| `local/xconnect/many-links` | With 71 links the graph is longer than one read of the control socket, and every socket still appears in the consumer | ✓ |
+| `local/xconnect/many-links` | With 71 links the graph is longer than one read of the control socket, and every socket appears in the consumer and leaves with the provider | ✓ |
+| `local/xconnect/class-links` | A consumer accepts a class: the link to a provider added later appears without restarting it, leaves while the provider is stopped, is back after a consumer restart and is removed with the provider | ✓ |
+| `local/xconnect/class-links-rules` | Two providers of one class give two sockets, the consumer's own requirement wins, and a service name exported twice, a wrong-typed class and other unusual values give no link without failing the revision | ✓ |
 | `local/xconnect/dbus` | D-Bus (Policy mediation) | |
 | `local/xconnect/drm` | DRM (Graphics node injection) | |
 | `local/xconnect/wayland` | Wayland (Isolated UI rendering) | |

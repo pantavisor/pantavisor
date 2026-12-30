@@ -1,0 +1,21 @@
+{
+	"#spec": "pv-test@1",
+	"description": "xconnect class: two providers of one class, the consumer's own requirement wins, and names exported twice and wrong-typed values do not fail the revision",
+	"setup": {
+		"config": {
+			"env": "PV_CONTROL_REMOTE=0 PV_SECUREBOOT_MODE=disabled",
+			"usrmeta": ""
+		},
+		"containers": {
+			"tarballs": [
+				"../../common/tarballs/pv-example-rest-server.pvrexport.tgz",
+				"../../common/tarballs/pv-example-rest-client.pvrexport.tgz"
+			]
+		},
+		"self-claim": "false",
+		"commit-initial": "false"
+	},
+	"test-script": "resources/test",
+	"skip": "false",
+	"devices": ["appengine"]
+}

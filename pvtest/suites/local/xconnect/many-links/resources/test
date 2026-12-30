@@ -4,7 +4,7 @@
 #
 # pv-example-rest-client gets 70 more services from pv-example-rest-server, so
 # that the graph is several times longer than one read of the control socket.
-# Every socket must be in the client.
+# Every socket must be in the client, and leave it when the provider is removed.
 
 . "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
 
@@ -81,3 +81,11 @@ wait_for_answer link-169 || exit 1
 echo "network-manager: $(identity network-manager)"
 echo "link-100: $(identity link-100)"
 echo "link-169: $(identity link-169)"
+
+rm -rf "$provider" "_sigs/$provider.json"
+post_revision many-remove
+wait_for_sockets 0
+
+echo "== remove the provider =="
+echo "links of the client in the graph: $(pvcontrol graph ls | tr -d '\r' | jq -M --arg c "$client" '[.[] | select(.consumer == $c)] | length')"
+echo "sockets left in the client: $(pventer -c "$client" ls /run/pv/services | wc -l)"

@@ -4,3 +4,6 @@ link sockets in the client: 70
 network-manager: "role": "nm-client", "client": "pv-example-rest-client"
 link-100: "role": "any", "client": "pv-example-rest-client"
 link-169: "role": "any", "client": "pv-example-rest-client"
+== remove the provider ==
+links of the client in the graph: 0
+sockets left in the client: 0
