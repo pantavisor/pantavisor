@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/resource.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <event2/event.h>
@@ -697,6 +698,18 @@ static void usr2_cb(evutil_socket_t fd, short event, void *arg)
 	printf("Debug logging %s\n", pvx_debug ? "enabled" : "disabled");
 }
 
+// A session takes two descriptors, the usual soft limit is 1024
+static void raise_fd_limit(void)
+{
+	struct rlimit limit;
+
+	if (getrlimit(RLIMIT_NOFILE, &limit))
+		return;
+	limit.rlim_cur = limit.rlim_max;
+	if (setrlimit(RLIMIT_NOFILE, &limit))
+		perror("setrlimit");
+}
+
 int main(int argc, char **argv)
 {
 	struct event *signal_event;
@@ -720,6 +733,7 @@ int main(int argc, char **argv)
 
 	if (pvx_helper_init())
 		return 1;
+	raise_fd_limit();
 
 	signal_event = evsignal_new(g_base, SIGINT, signal_cb, (void *)g_base);
 	if (!signal_event || event_add(signal_event, NULL) < 0) {
