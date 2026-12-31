@@ -38,7 +38,8 @@ struct pvx_link;
  * `struct pvx_proxy *`. That lets every plugin share the read/event callbacks
  * and teardown below while keeping its own bufferevent callback arg.
  *
- * Lifecycle (see proxy_common.c): the pair is freed when BOTH sides have EOF'd,
+ * Lifecycle (see proxy_common.c): the pair is freed when BOTH sides have EOF'd
+ * (with half_close, once both ends have also been written out and shut down),
  * or on error, or once a half-open session (one side gone) has been idle past a
  * linger window. Waiting for both EOFs preserves the response on a normal
  * request/response; the idle linger bounds fds when a provider never closes
@@ -50,6 +51,10 @@ struct pvx_proxy {
 	int client_eof;
 	int provider_eof;
 	int provider_connected;
+	// set for raw links: the end of one side is passed on to the other
+	int half_close;
+	int client_shut;
+	int provider_shut;
 	// what a consumer is told when the provider cannot be reached
 	enum { PVX_FAIL_CLOSE, PVX_FAIL_RESET, PVX_FAIL_HTTP } on_no_provider;
 	struct event *linger;

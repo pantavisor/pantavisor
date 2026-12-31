@@ -171,6 +171,41 @@ void pvx_proxy_touch(struct pvx_proxy *p)
 		proxy_bump_linger(p);
 }
 
+static void proxy_pass_eof(struct pvx_proxy *p, struct bufferevent *to);
+
+// What was still waiting for `bev` has been written
+static void proxy_flushed_cb(struct bufferevent *bev, void *ctx)
+{
+	proxy_pass_eof(ctx, bev);
+}
+
+// The peer of `to` sends no more: say so to `to`. May free the session
+static void proxy_pass_eof(struct pvx_proxy *p, struct bufferevent *to)
+{
+	bufferevent_data_cb readcb;
+	bufferevent_event_cb eventcb;
+	void *arg;
+
+	// shutdown() would break the connect, CONNECTED calls again
+	if (to == p->be_provider && !p->provider_connected)
+		return;
+
+	if (evbuffer_get_length(bufferevent_get_output(to))) {
+		bufferevent_getcb(to, &readcb, NULL, &eventcb, &arg);
+		bufferevent_setcb(to, readcb, proxy_flushed_cb, eventcb, arg);
+		bufferevent_setwatermark(to, EV_WRITE, 0, 0);
+		return;
+	}
+
+	shutdown(bufferevent_getfd(to), SHUT_WR);
+	if (to == p->be_client)
+		p->client_shut = 1;
+	else
+		p->provider_shut = 1;
+	if (p->client_shut && p->provider_shut)
+		pvx_proxy_free(p);
+}
+
 // A TCP address that never answers would hold the session for minutes
 #define PVX_PROXY_CONNECT_SECS 10
 
@@ -253,8 +288,12 @@ void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx)
 	if ((events & BEV_EVENT_CONNECTED) && bev == p->be_provider) {
 		p->provider_connected = 1;
 		bufferevent_set_timeouts(bev, NULL, NULL);
+		// the consumer may have finished sending while we connected
+		if (p->half_close && p->client_eof) {
+			proxy_pass_eof(p, bev);
+			return;
+		}
 	}
-
 
 	// only connecting to the provider has a time limit
 	if (events & (BEV_EVENT_ERROR | BEV_EVENT_TIMEOUT)) {
@@ -277,6 +316,13 @@ void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx)
 		else
 			p->provider_eof = 1;
 		bufferevent_disable(bev, EV_READ);
+
+		if (p->half_close) {
+			// the idle timer stays as the backstop
+			proxy_bump_linger(p);
+			proxy_pass_eof(p, pvx_proxy_peer(p, bev));
+			return;
+		}
 
 		// Both ends done: the response (if any) has already been spliced
 		// to the still-draining side's output, so freeing now is safe.

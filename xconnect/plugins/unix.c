@@ -53,6 +53,7 @@ static void unix_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 	}
 
 	p->on_no_provider = PVX_FAIL_RESET;
+	p->half_close = 1;
 	pvx_proxy_start(p, link, fd, pvx_proxy_read_cb, pvx_proxy_read_cb);
 }
 
