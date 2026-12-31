@@ -1,0 +1,83 @@
+#!/bin/sh
+#
+# xconnect with many links.
+#
+# pv-example-rest-client gets 70 more services from pv-example-rest-server, so
+# that the graph is several times longer than one read of the control socket.
+# Every socket must be in the client.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+client=pv-example-rest-client
+provider=pv-example-rest-server
+
+identity() {
+	pventer -c "$client" curl -s -m 5 --unix-socket "/run/pv/services/$1.sock" http://localhost/info 2>/dev/null \
+		| grep -o '"role": "[^"]*", "client": "[^"]*"'
+}
+
+wait_for_answer() {
+	i=0
+	while [ $i -lt 60 ]; do
+		[ -n "$(identity "$1")" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "no answer through $1" >&2
+	return 1
+}
+
+socket_count() {
+	pventer -c "$client" ls /run/pv/services 2>/dev/null | grep -c '^link-'
+}
+
+wait_for_sockets() {
+	i=0
+	while [ $i -lt 90 ]; do
+		[ "$(socket_count)" = "$1" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+post_revision() {
+	pvr add . > /dev/null 2>&1
+	pvr commit -m "$1" > /dev/null 2>&1
+	pvr post --rev "locals/$1" > /dev/null 2>&1
+	wait_for_revision_state "locals/$1" "UPDATED" > /dev/null 2>&1 \
+		|| { echo "ERROR: timeout waiting for locals/$1 to reach UPDATED" >&2; exit 1; }
+}
+
+edit_json() {
+	jq -M "$2" "$1" > edited.json || { echo "ERROR: could not edit $1" >&2; exit 1; }
+	mv edited.json "$1"
+}
+
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout"
+
+wait_for_answer network-manager || exit 1
+
+edit_json "$provider/services.json" '
+	.services += [range(100; 170)
+		| {name: "link-\(.)", type: "rest", socket: "/run/nm/api.sock"}]'
+# optional, so that a later revision can leave the provider out
+edit_json "$client/run.json" '
+	.services.optional += .services.required
+	| .services.required = []
+	| .services.optional += [range(100; 170)
+		| {name: "link-\(.)", type: "rest", target: "/run/pv/services/link-\(.).sock"}]'
+
+post_revision many-links
+wait_for_sockets 70 \
+	|| { echo "ERROR: $(socket_count) of 70 link sockets in $client" >&2; exit 1; }
+
+echo "== many links =="
+echo "links of the client in the graph: $(pvcontrol graph ls | tr -d '\r' | jq -M --arg c "$client" '[.[] | select(.consumer == $c)] | length')"
+echo "link sockets in the client: $(socket_count)"
+wait_for_answer link-169 || exit 1
+echo "network-manager: $(identity network-manager)"
+echo "link-100: $(identity link-100)"
+echo "link-169: $(identity link-169)"
