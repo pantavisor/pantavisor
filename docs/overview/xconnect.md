@@ -30,6 +30,22 @@ at `/run/pv/services/<name>.sock`, so a revision that adds a provider does not r
 `pvcontrol graph ls` shows these links with their `class`. See
 [linking services by class](../reference/pantavisor-xconnect.md#linking-services-by-class).
 
+Either end of a `rest` or raw link can also be a TCP address, for software that only speaks TCP.
+The `target` or `socket` then starts with `tcp:`. A container with no network but its own loopback
+can this way serve and use services:
+
+```
+ consumer (loopback only)            pv-xconnect             provider (loopback only)
+ app -> 127.0.0.1:4000   ======>   listens there,   ======>  127.0.0.1:8000 <- server
+                                   connects there
+```
+
+```json
+{"name": "backend-api", "target": "tcp:127.0.0.1:4000"}
+```
+
+See [TCP addresses](../reference/pantavisor-xconnect.md#tcp-addresses).
+
 `pv-xconnect` runs as a managed daemon spawned by Pantavisor init, in every init mode. Its three
 jobs are **discovery and reconciliation** — periodically consuming the `xconnect-graph` from the
 `pv-ctrl` socket and maintaining the state of active connects; **plumbing** — namespace-aware
@@ -40,8 +56,8 @@ single point of truth for role-based access control.
 
 | Type | Description |
 |------|-------------|
-| `unix` | Direct Unix socket proxy (supports FD passing and shared memory) |
-| `rest` | HTTP-over-Unix-socket with automatic identity injection (`X-PV-Client`, `X-PV-Role` headers) |
+| `unix`, `raw` | Direct Unix socket proxy (supports FD passing and shared memory), or a TCP byte stream |
+| `rest` | HTTP over a Unix socket or TCP, with automatic identity injection (`X-PV-Client`, `X-PV-Role` headers) |
 | `dbus` | D-Bus proxy with role-based identity masquerading using provider-side `/etc/passwd` |
 | `drm` | DRM/KMS device node injection for display servers |
 | `wayland` | Wayland protocol mediation for isolated UI rendering |
