@@ -26,6 +26,8 @@
 #include <event2/bufferevent.h>
 #include <event2/listener.h>
 
+struct pvx_link;
+
 /*
  * Shared bidirectional proxy session used by the stream plugins (unix, rest,
  * dbus, wayland). It splices bytes between a consumer ("client") and the
@@ -71,6 +73,18 @@ void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx);
 /* Tear down both bufferevents, cancel the linger timer, and free the session.
  * Use this in the accept path when wiring fails before callbacks are live. */
 void pvx_proxy_free(struct pvx_proxy *p);
+
+/* Put the listening socket of a link into its consumer. Returns 0, -1 or a
+ * PVX_ERR_ code. */
+int pvx_proxy_listen(struct pvx_link *link, evconnlistener_cb accept_cb);
+
+/*
+ * Set up the session `p` of an accepted connection and connect it to the
+ * provider of the link. Takes over `fd` and `p`, both are released on failure.
+ */
+void pvx_proxy_start(struct pvx_proxy *p, const struct pvx_link *link,
+		     evutil_socket_t fd, bufferevent_data_cb client_read,
+		     bufferevent_data_cb provider_read);
 
 /*
  * Install an error callback on a proxy listener that survives fd exhaustion.
