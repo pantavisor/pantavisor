@@ -385,9 +385,9 @@ static int rest_read_line(struct rest_session *s, struct evbuffer *in,
 	return 1;
 }
 
-static void rest_client_read_cb(struct bufferevent *bev, void *ctx)
+// Forward what the consumer sent. Returns -1 if the session was closed.
+static int rest_forward(struct bufferevent *bev, struct rest_session *s)
 {
-	struct rest_session *s = ctx;
 	struct evbuffer *in = bufferevent_get_input(bev);
 	struct evbuffer *out = bufferevent_get_output(s->proxy.be_provider);
 	char end[2];
@@ -427,18 +427,27 @@ static void rest_client_read_cb(struct bufferevent *bev, void *ctx)
 			ret = rest_read_line(s, in, out);
 			break;
 		case REST_UPGRADE_WAIT:
-			return;
+			return 0;
 		default:
 			evbuffer_add_buffer(out, in);
-			return;
+			return 0;
 		}
 		if (ret < 0) {
 			rest_close(s, "request cannot be framed");
-			return;
+			return -1;
 		}
 		if (!ret)
-			return;
+			return 0;
 	}
+	return 0;
+}
+
+static void rest_client_read_cb(struct bufferevent *bev, void *ctx)
+{
+	struct rest_session *s = ctx;
+
+	if (!rest_forward(bev, s))
+		pvx_proxy_throttle(&s->proxy, bev);
 }
 
 // The provider's reply to an Upgrade or CONNECT request decides whether the

@@ -38,6 +38,10 @@
  */
 #define PVX_PROXY_LINGER_SECS 60
 
+// Stop reading a side while this much waits for the other one, go on below LOW
+#define PVX_PROXY_BUFFER_HIGH (1024 * 1024)
+#define PVX_PROXY_BUFFER_LOW (256 * 1024)
+
 /* How long to pause a listener after running out of file descriptors. */
 #define PVX_EMFILE_BACKOFF_SECS 2
 
@@ -70,9 +74,21 @@ static void proxy_linger_cb(evutil_socket_t fd, short what, void *ctx)
 	pvx_proxy_free(ctx);
 }
 
+static void proxy_bump_linger(struct pvx_proxy *p);
+
+// Data that goes out counts too: a slow reader may get nothing new for long
+static void proxy_written_cb(struct evbuffer *buf,
+			     const struct evbuffer_cb_info *info, void *ctx)
+{
+	(void)buf;
+
+	if (info->n_deleted)
+		proxy_bump_linger(ctx);
+}
+
 // Arm (or, if already armed, push back) the idle-linger timer. Called when a
-// session becomes half-open and again on every splice so active transfers are
-// never cut short.
+// session becomes half-open and again on every read and write so active
+// transfers are never cut short.
 static void proxy_bump_linger(struct pvx_proxy *p)
 {
 	struct timeval tv = { PVX_PROXY_LINGER_SECS, 0 };
@@ -84,8 +100,50 @@ static void proxy_bump_linger(struct pvx_proxy *p)
 		p->linger = evtimer_new(base, proxy_linger_cb, p);
 		if (!p->linger)
 			return;
+		if (p->be_client)
+			evbuffer_add_cb(bufferevent_get_output(p->be_client),
+					proxy_written_cb, p);
+		if (p->be_provider)
+			evbuffer_add_cb(bufferevent_get_output(p->be_provider),
+					proxy_written_cb, p);
 	}
 	evtimer_add(p->linger, &tv);
+}
+
+// The slow side has caught up: read from the other one again
+static void proxy_drained_cb(struct bufferevent *bev, void *ctx)
+{
+	struct pvx_proxy *p = ctx;
+	struct bufferevent *src = pvx_proxy_peer(p, bev);
+	bufferevent_data_cb readcb;
+	bufferevent_event_cb eventcb;
+	int src_eof = src == p->be_client ? p->client_eof : p->provider_eof;
+
+	bufferevent_getcb(bev, &readcb, NULL, &eventcb, NULL);
+	bufferevent_setcb(bev, readcb, NULL, eventcb, ctx);
+	bufferevent_setwatermark(bev, EV_WRITE, 0, 0);
+	if (!src_eof)
+		bufferevent_enable(src, EV_READ);
+
+	if (p->linger)
+		proxy_bump_linger(p);
+}
+
+void pvx_proxy_throttle(struct pvx_proxy *p, struct bufferevent *src)
+{
+	struct bufferevent *dst = pvx_proxy_peer(p, src);
+	bufferevent_data_cb readcb;
+	bufferevent_event_cb eventcb;
+	void *arg;
+
+	if (evbuffer_get_length(bufferevent_get_output(dst)) <=
+	    PVX_PROXY_BUFFER_HIGH)
+		return;
+
+	bufferevent_getcb(dst, &readcb, NULL, &eventcb, &arg);
+	bufferevent_setcb(dst, readcb, proxy_drained_cb, eventcb, arg);
+	bufferevent_setwatermark(dst, EV_WRITE, PVX_PROXY_BUFFER_LOW, 0);
+	bufferevent_disable(src, EV_READ);
 }
 
 void pvx_proxy_read_cb(struct bufferevent *bev, void *ctx)
@@ -95,6 +153,7 @@ void pvx_proxy_read_cb(struct bufferevent *bev, void *ctx)
 
 	evbuffer_add_buffer(bufferevent_get_output(other),
 			    bufferevent_get_input(bev));
+	pvx_proxy_throttle(p, bev);
 
 	// Keep a half-open session alive as long as data keeps moving.
 	if (p->linger)
