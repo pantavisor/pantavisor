@@ -90,6 +90,16 @@ When building a container image via `pvr` / Yocto, these arguments are templated
 | `PV_NETWORK_IP` | `network.ip` |
 | `PV_NETWORK_MAC` | `network.mac` |
 
+## Containers with an empty network
+
+A container with `PV_LXC_NETWORK_TYPE` set to `empty` has no network but its own
+loopback. Pantavisor brings `lo` up when it starts such a container, so software
+in it can use `127.0.0.1` and `::1`. There is nothing to configure. To check:
+
+```sh
+pventer -c <container> cat /sys/class/net/lo/flags   # 0x9 = up, 0x8 = down
+```
+
 ## Lease Lifecycle
 
 Leases are keyed by `(pool_name, container_name)` and held in each pool's in-memory `leases` list.
