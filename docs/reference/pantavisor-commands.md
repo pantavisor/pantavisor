@@ -567,6 +567,9 @@ This endpoint returns the current xconnect service mesh graph in JSON format. Fo
 curl -X GET --unix-socket /pantavisor/pv-ctrl "http://localhost/xconnect-graph"
 ```
 
+The same list is shown by `pvcontrol graph ls`. A link made because the consumer accepts a
+[class](pantavisor-xconnect.md#linking-services-by-class) has a `class` field with that class.
+
 On a build without the `PANTAVISOR_XCONNECT` feature, this endpoint returns `404` with
 `{"Error":"xconnect not enabled at build time"}`.
 

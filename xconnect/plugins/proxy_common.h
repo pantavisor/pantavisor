@@ -48,6 +48,8 @@ struct pvx_proxy {
 	int client_eof;
 	int provider_eof;
 	struct event *linger;
+	// optional, for a plugin that keeps track of its sessions
+	void (*on_free)(struct pvx_proxy *p);
 };
 
 /* The opposite bufferevent of `bev` within the session (for forwarding). */

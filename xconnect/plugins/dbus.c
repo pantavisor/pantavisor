@@ -42,7 +42,18 @@ struct dbus_proxy_session {
 	struct pvx_proxy proxy; // must stay first: shared callbacks cast to it
 	struct pvx_link *link;
 	int authenticated;
+	struct dl_list list;
 };
+
+// Open sessions, so a removed link can close the ones that point to it
+static struct dl_list g_sessions = { &g_sessions, &g_sessions };
+
+static void dbus_session_on_free(struct pvx_proxy *p)
+{
+	struct dbus_proxy_session *sess = (struct dbus_proxy_session *)p;
+
+	dl_list_del(&sess->list);
+}
 
 static void hex_encode(const char *src, char *dst, size_t dst_size, size_t len)
 {
@@ -229,6 +240,8 @@ static void dbus_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 		return;
 	}
 	sess->link = link;
+	sess->proxy.on_free = dbus_session_on_free;
+	dl_list_add_tail(&g_sessions, &sess->list);
 
 	// DEFER_CALLBACKS keeps bufferevent_socket_connect() from invoking our
 	// event callback re-entrantly on an immediate connect failure (which
@@ -303,8 +316,7 @@ static int dbus_on_link_added(struct pvx_link *link)
 	if (link->consumer_pid > 0) {
 		xc_debug("%s: Injecting socket %s into pid %d\n", MODULE_NAME,
 			 link->consumer_socket, link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link->consumer_socket,
-						   link->consumer_pid);
+		fd = pvx_helper_inject_unix_socket(link);
 	} else {
 		fd = socket(AF_UNIX, SOCK_STREAM, 0);
 		struct sockaddr_un sun;
@@ -323,7 +335,7 @@ static int dbus_on_link_added(struct pvx_link *link)
 	}
 
 	if (fd < 0)
-		return -1;
+		return fd;
 
 	link->listener = evconnlistener_new(base, dbus_on_accept, link,
 					    LEV_OPT_CLOSE_ON_FREE, -1, fd);
@@ -340,6 +352,20 @@ static int dbus_on_link_added(struct pvx_link *link)
 
 	return 0;
 }
+
+static int dbus_on_link_removed(struct pvx_link *link)
+{
+	struct dbus_proxy_session *sess, *tmp;
+	dl_list_for_each_safe(sess, tmp, &g_sessions, struct dbus_proxy_session,
+			      list)
+	{
+		if (sess->link == link)
+			pvx_proxy_free(&sess->proxy);
+	}
+	return 0;
+}
+
 struct pvx_plugin pvx_plugin_dbus = { .type = "dbus",
 				      .on_link_added = dbus_on_link_added,
+				      .on_link_removed = dbus_on_link_removed,
 				      .on_accept = dbus_on_accept };

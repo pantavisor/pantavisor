@@ -565,8 +565,7 @@ static int rest_on_link_added(struct pvx_link *link)
 		xc_debug("%s: Injecting REST socket %s into pid %d\n",
 			 MODULE_NAME, link->consumer_socket,
 			 link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link->consumer_socket,
-						   link->consumer_pid);
+		fd = pvx_helper_inject_unix_socket(link);
 	} else {
 		fd = socket(AF_UNIX, SOCK_STREAM, 0);
 		struct sockaddr_un sun;
@@ -581,7 +580,7 @@ static int rest_on_link_added(struct pvx_link *link)
 	}
 
 	if (fd < 0)
-		return -1;
+		return fd;
 
 	link->listener =
 		evconnlistener_new(base, rest_on_accept, link,

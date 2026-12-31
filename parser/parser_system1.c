@@ -885,6 +885,47 @@ static service_type_t service_str_to_type(char *str)
 	return SVC_TYPE_UNKNOWN;
 }
 
+// Value of a key of the object itself, never one found inside another value
+static char *service_value(const char *buf, jsmntok_t *tokv, int tokc,
+			   const char *key)
+{
+	if (tokv->type != JSMN_OBJECT)
+		return NULL;
+
+	return pv_json_get_value_toplevel(buf, key, tokv, tokc);
+}
+
+// NULL without a "class" key, "" if its value is not a string
+static char *service_class(const char *buf, jsmntok_t *tokv)
+{
+	jsmntok_t **keys, **k;
+	char *out = NULL;
+
+	if (tokv->type != JSMN_OBJECT)
+		return NULL;
+
+	keys = jsmnutil_get_object_keys(buf, tokv);
+	if (!keys)
+		return NULL;
+
+	for (k = keys; *k; k++) {
+		jsmntok_t *val = *k + 1;
+
+		if (!pv_str_matches(buf + (*k)->start, (*k)->end - (*k)->start,
+				    "class", strlen("class")))
+			continue;
+
+		if (val->type == JSMN_STRING)
+			out = strndup(buf + val->start, val->end - val->start);
+		else
+			out = strdup("");
+		break;
+	}
+
+	jsmnutil_tokv_free(keys);
+	return out;
+}
+
 static int platform_services_add(struct pv_platform *p, plat_service_t type,
 				 char *buf)
 {
@@ -918,16 +959,30 @@ static int platform_services_add(struct pv_platform *p, plat_service_t type,
 
 		int svc_c;
 		if (jsmnutil_parse_json(svc_s, &sv, &svc_c) > 0) {
-			char *n = pv_json_get_value(svc_s, "name", sv, svc_c);
-			char *t_s = pv_json_get_value(svc_s, "type", sv, svc_c);
-			char *r = pv_json_get_value(svc_s, "role", sv, svc_c);
-			char *iface = pv_json_get_value(svc_s, "interface", sv,
-							svc_c);
+			char *n = service_value(svc_s, sv, svc_c, "name");
+			char *t_s = service_value(svc_s, sv, svc_c, "type");
+			char *r = service_value(svc_s, sv, svc_c, "role");
+			char *iface =
+				service_value(svc_s, sv, svc_c, "interface");
 			char *target =
-				pv_json_get_value(svc_s, "target", sv, svc_c);
-			pv_platform_add_service(p, type,
-						service_str_to_type(t_s), n, r,
-						iface, target);
+				service_value(svc_s, sv, svc_c, "target");
+			char *class_name = service_class(svc_s, sv);
+
+			// without a name, the entry asks for a whole class
+			if (n || !class_name) {
+				pv_platform_add_service(
+					p, type, service_str_to_type(t_s), n, r,
+					iface, target);
+			} else if (class_name[0]) {
+				pv_platform_add_class_service(
+					p, type, service_str_to_type(t_s),
+					t_s != NULL, class_name, r, target);
+			} else {
+				pv_log(WARN,
+				       "ignoring a service entry of '%s' without name: class is not a non-empty string",
+				       p->name);
+			}
+			free(class_name);
 			if (n)
 				free(n);
 			if (t_s)
@@ -971,12 +1026,12 @@ static int parse_platform_services(struct pv_state *s, struct pv_platform *p,
 	ret = jsmnutil_parse_json(buf, &tokv, &tokc);
 	if (ret < 0)
 		return 0;
-	value = pv_json_get_value(buf, "required", tokv, tokc);
+	value = service_value(buf, tokv, tokc, "required");
 	if (value) {
 		platform_services_add(p, DRIVER_REQUIRED, value);
 		free(value);
 	}
-	value = pv_json_get_value(buf, "optional", tokv, tokc);
+	value = service_value(buf, tokv, tokc, "optional");
 	if (value) {
 		platform_services_add(p, DRIVER_OPTIONAL, value);
 		free(value);
@@ -999,7 +1054,7 @@ static int parse_service_exports(struct pv_state *s, struct pv_platform *p,
 		return 0;
 
 	// Try new object format: {"#spec": "...", "services": [...]}
-	services_buf = pv_json_get_value(buf, "services", tokv, tokc);
+	services_buf = service_value(buf, tokv, tokc, "services");
 	if (services_buf) {
 		if (jsmnutil_parse_json(services_buf, &services_tokv,
 					&services_tokc) < 0) {
@@ -1041,22 +1096,21 @@ static int parse_service_exports(struct pv_state *s, struct pv_platform *p,
 
 		int svc_c;
 		if (jsmnutil_parse_json(svc_s, &sv, &svc_c) > 0) {
-			char *t_s = pv_json_get_value(svc_s, "type", sv, svc_c);
-			char *owns =
-				pv_json_get_value(svc_s, "owns", sv, svc_c);
+			char *t_s = service_value(svc_s, sv, svc_c, "type");
+			char *owns = service_value(svc_s, sv, svc_c, "owns");
 
 			if (owns) {
 				// Hosted system-bus name declaration:
 				// {type:"dbus", bus:"system-bus",
 				//  owns:"org.x.Foo", role:"...", allow:[...]}
-				char *bus = pv_json_get_value(svc_s, "bus", sv,
-							      svc_c);
-				char *role = pv_json_get_value(svc_s, "role",
-							       sv, svc_c);
+				char *bus =
+					service_value(svc_s, sv, svc_c, "bus");
+				char *role =
+					service_value(svc_s, sv, svc_c, "role");
 				char **allow = NULL;
 				int allow_count = 0;
-				char *allow_str = pv_json_get_value(
-					svc_s, "allow", sv, svc_c);
+				char *allow_str = service_value(svc_s, sv,
+								svc_c, "allow");
 				if (allow_str) {
 					jsmntok_t *atokv = NULL;
 					int atokc;
@@ -1108,12 +1162,15 @@ static int parse_service_exports(struct pv_state *s, struct pv_platform *p,
 					free(role);
 				free(owns);
 			} else {
-				char *n = pv_json_get_value(svc_s, "name", sv,
-							    svc_c);
-				char *sock = pv_json_get_value(svc_s, "socket",
-							       sv, svc_c);
+				char *n =
+					service_value(svc_s, sv, svc_c, "name");
+				char *sock = service_value(svc_s, sv, svc_c,
+							   "socket");
+				char *class_name = service_class(svc_s, sv);
 				pv_platform_add_service_export(
-					p, service_str_to_type(t_s), n, sock);
+					p, service_str_to_type(t_s), n, sock,
+					class_name);
+				free(class_name);
 				if (n)
 					free(n);
 				if (sock)
@@ -1984,15 +2041,6 @@ static int do_action_for_services(struct json_key_action *jka, char *value)
 	value = jka->buf;
 	if (value)
 		parse_platform_services(bundle->s, *bundle->platform, value);
-	return 0;
-}
-
-static int do_action_for_services_json(struct json_key_action *jka, char *value)
-{
-	struct platform_bundle *bundle = (struct platform_bundle *)jka->opaque;
-	value = jka->buf;
-	if (value)
-		parse_service_exports(bundle->s, *bundle->platform, value);
 	return 0;
 }
 

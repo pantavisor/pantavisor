@@ -23,6 +23,13 @@ The service mesh operates through a graph of connections maintained by `pv-xconn
 
 This is entirely declarative: no code changes are needed in containers to expose or consume services.
 
+A consumer can also accept a class of services instead of naming each one. A provider adds
+`"class": "app-ui"` to a service in `services.json`, and the consumer adds
+`{"class": "app-ui"}` to its optional services. Each service of the class appears in the consumer
+at `/run/pv/services/<name>.sock`, so a revision that adds a provider does not restart it.
+`pvcontrol graph ls` shows these links with their `class`. See
+[linking services by class](../reference/pantavisor-xconnect.md#linking-services-by-class).
+
 `pv-xconnect` runs as a managed daemon spawned by Pantavisor init, in every init mode. Its three
 jobs are **discovery and reconciliation** — periodically consuming the `xconnect-graph` from the
 `pv-ctrl` socket and maintaining the state of active connects; **plumbing** — namespace-aware

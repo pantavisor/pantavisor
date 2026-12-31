@@ -59,8 +59,106 @@ static int mkdir_p(const char *path, mode_t mode)
 	return 0;
 }
 
-int pvx_helper_inject_unix_socket(const char *path, int pid)
+// Start time of a process, 0 if it is gone
+unsigned long long pvx_helper_pid_start(int pid)
 {
+	char path[64];
+	char buf[1024];
+	unsigned long long start = 0;
+
+	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return 0;
+
+	size_t len = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[len] = '\0';
+
+	// the command name may contain blanks, so count fields after it
+	char *p = strrchr(buf, ')');
+	for (int field = 2; p && field < 22; field++)
+		p = strchr(p + 1, ' ');
+	if (p)
+		start = strtoull(p + 1, NULL, 10);
+
+	return start;
+}
+
+// Unlinks path only if it is still the socket with this device and inode
+static void unlink_placed_socket(const char *path, unsigned long long dev,
+				 unsigned long long ino)
+{
+	char dir_copy[PATH_MAX];
+	char base_copy[PATH_MAX];
+	struct stat st;
+
+	snprintf(dir_copy, sizeof(dir_copy), "%s", path);
+	snprintf(base_copy, sizeof(base_copy), "%s", path);
+
+	int dir_fd = open(dirname(dir_copy), O_PATH | O_DIRECTORY | O_NOFOLLOW);
+	if (dir_fd < 0)
+		return;
+
+	const char *name = basename(base_copy);
+	if (!fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) &&
+	    S_ISSOCK(st.st_mode) && (unsigned long long)st.st_dev == dev &&
+	    (unsigned long long)st.st_ino == ino && unlinkat(dir_fd, name, 0))
+		perror("unlink socket");
+
+	close(dir_fd);
+}
+
+// A namespace fd kept per link would keep a stopped container's mounts alive
+void pvx_helper_remove_unix_socket(const struct pvx_link *link)
+{
+	int old_ns_fd = -1;
+	int target_ns_fd = -1;
+	char ns_path[PATH_MAX];
+	int pid = link->consumer_pid;
+	unsigned long long start = link->consumer_start;
+
+	if (!link->consumer_socket || pid <= 0 || !start || !link->socket_ino)
+		return;
+
+	snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/mnt", pid);
+	target_ns_fd = open(ns_path, O_RDONLY);
+	if (target_ns_fd < 0)
+		return;
+
+	// checked after the open, so the fd belongs to this process
+	if (pvx_helper_pid_start(pid) != start)
+		goto out;
+
+	old_ns_fd = open("/proc/self/ns/mnt", O_RDONLY);
+	if (old_ns_fd < 0) {
+		perror("open current ns");
+		goto out;
+	}
+
+	if (setns(target_ns_fd, CLONE_NEWNS) < 0) {
+		perror("setns");
+		goto out;
+	}
+
+	unlink_placed_socket(link->consumer_socket, link->socket_dev,
+			     link->socket_ino);
+
+	if (setns(old_ns_fd, CLONE_NEWNS) < 0) {
+		perror("setns back");
+		exit(1);
+	}
+out:
+	if (old_ns_fd >= 0)
+		close(old_ns_fd);
+	close(target_ns_fd);
+}
+
+int pvx_helper_inject_unix_socket(struct pvx_link *link)
+{
+	const char *path = link->consumer_socket;
+	int pid = link->consumer_pid;
+	int err = 0;
 	int old_ns_fd = -1;
 	int target_ns_fd = -1;
 	int fd = -1;
@@ -102,6 +200,12 @@ int pvx_helper_inject_unix_socket(const char *path, int pid)
 		free(path_copy);
 	}
 
+	// only replace a socket, never another file of the consumer
+	struct stat st;
+	if (!lstat(path, &st) && !S_ISSOCK(st.st_mode)) {
+		err = PVX_ERR_NOT_SOCKET;
+		goto out;
+	}
 	unlink(path);
 
 	// 5. Create and bind socket
@@ -122,6 +226,12 @@ int pvx_helper_inject_unix_socket(const char *path, int pid)
 		close(fd);
 		fd = -1;
 		goto out;
+	}
+
+	// remembered so that only this socket file is ever removed
+	if (!lstat(path, &st)) {
+		link->socket_dev = st.st_dev;
+		link->socket_ino = st.st_ino;
 	}
 
 	if (listen(fd, 10) < 0) {
@@ -153,7 +263,7 @@ out:
 	if (target_ns_fd >= 0)
 		close(target_ns_fd);
 
-	return fd;
+	return err ? err : fd;
 }
 int pvx_helper_inject_devnode(const char *target_path, int consumer_pid,
 			      const char *source_path, int provider_pid)

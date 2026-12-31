@@ -47,6 +47,19 @@ A file within a container (e.g., `services.json`) that declares what services it
 
 The `#spec` field is required — pantavisor's parser uses it to identify and process the service manifest.
 
+A service may also be put in a class:
+
+```json
+{"name": "foo-ui", "type": "rest", "socket": "/run/foo/ui.sock", "class": "app-ui"}
+```
+
+A consumer whose `run.json` has `{"class": "app-ui"}` under `services.optional`,
+without a `name`, gets every running service of that class at
+`/run/pv/services/<name>.sock`. Adding a provider then restarts no running
+container. The consumer's own requirement for the same service name or path wins.
+The rules are in
+[pantavisor-xconnect.md](../docs/reference/pantavisor-xconnect.md#linking-services-by-class).
+
 ### Arguments (`args.json`)
 For containers that consume services, requirements are defined in `args.json` during the container creation process (e.g., with `pvr app add --arg-json args.json`). These arguments are then rendered into the final `run.json` manifest.
 
@@ -226,6 +239,11 @@ pvcurl --unix-socket /run/pantavisor/pv/pv-ctrl http://localhost/xconnect-graph
 | `interface` | Protocol identifier. Defaults to the `type` string if not set (e.g., `"unix"`). |
 | `target` | The path where the proxy is injected in the consumer. |
 | `socket` | The path to the real socket in the provider namespace. |
+| `class` | The class, on a link made because the consumer accepts it. Absent otherwise. |
+
+A link that leaves the graph is removed by `pv-xconnect`, which also deletes its
+socket from the consumer. A class link leaves the graph while its
+provider is stopped. A socket link never replaces a file that is not a socket.
 
 #### Roles and Permissions
 

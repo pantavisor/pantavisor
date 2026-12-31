@@ -38,6 +38,143 @@ A container declares the services it provides in a `services.json` file. This fi
 }
 ```
 
+#### Linking services by class
+
+A provider can put a service in a class, and a consumer can accept a class. The
+consumer then gets every service of that class, also from providers added later,
+without naming any of them. Neither side names the other container.
+
+The provider adds `class` to a service in `services.json`:
+
+```json
+{
+  "#spec": "service-manifest-xconnect@1",
+  "services": [
+    {"name": "foo-ui", "type": "rest", "socket": "/run/foo/ui.sock", "class": "app-ui"}
+  ]
+}
+```
+
+The consumer adds an entry with `class` and no `name` to the `optional` services,
+in `args.json`:
+
+```json
+{
+  "PV_SERVICES_OPTIONAL": [
+    {"class": "app-ui", "type": "rest", "target": "/run/pv/services/"}
+  ]
+}
+```
+
+`pvr` copies the entry unchanged into `run.json`, under `services.optional`.
+
+| Key of the entry | Meaning |
+|------------------|---------|
+| `class` | The class to accept |
+| `type` | Optional. Only services of this type are linked |
+| `role` | Optional. The role of the links, `any` if not given |
+| `target` | Optional. Only `/run/pv/services/` is allowed, any other value makes Pantavisor ignore the entry and log a warning |
+
+Each service of the class appears in the consumer at
+`/run/pv/services/<service name>.sock`, here `/run/pv/services/foo-ui.sock`. Two
+providers of one class give two sockets. `pvcontrol graph ls` shows the class of
+such a link:
+
+```json
+[{
+  "consumer": "frontend",
+  "consumer_pid": 1234,
+  "provider": "foo",
+  "provider_pid": 5678,
+  "name": "foo-ui",
+  "type": "rest",
+  "role": "any",
+  "interface": "rest",
+  "target": "/run/pv/services/foo-ui.sock",
+  "socket": "/run/foo/ui.sock",
+  "class": "app-ui"
+}]
+```
+
+The link is listed while both the provider and the consumer are started. While
+the provider is stopped or restarting, `pv-xconnect` removes the socket from the
+consumer, and places it again when the provider is back. The consumer is not
+restarted:
+
+```sh
+pvcontrol containers stop foo    # /run/pv/services/foo-ui.sock leaves frontend
+pvcontrol containers start foo   # and comes back
+```
+
+**If you write a consumer:** providers choose the class and the file names in
+`/run/pv/services`, and any container in the revision can put a service in any
+class. Treat every socket placed by class as untrusted, and do not take a file
+name as proof of who is behind it. Only a requirement with a `name` pins a name
+or a path. A consumer that accepts two classes cannot tell from the file which
+class a socket came from.
+
+Cases that give no class link, none of which fails the revision:
+
+| Case | Result |
+|------|--------|
+| No running provider has a service of the class | No link. It appears when such a provider is added and started |
+| A provider accepts the class of its own service | No link to itself |
+| The consumer also requires the service name itself, `required` or `optional` | Only the consumer's own link, with its `role` and `target` |
+| Another requirement of the consumer uses the same path (`//` and `/./` do not make it a different path) | No link, the consumer's socket stays |
+| A requirement of the consumer has `..` in its path | No class link for that consumer |
+| Two containers export the same service name | No class link for that name, a warning in the Pantavisor log |
+| The service type is not `rest`, `unix`, `dbus` or `wayland`, for example `drm` | No class link, a warning in the Pantavisor log. No device node is made under `/run/pv/services` |
+| The service name is not a plain file name: only `A-Z a-z 0-9 . _ -`, not starting with `.`, at most 64 characters | No class link, a warning in the Pantavisor log |
+| `class` is empty or not a string | Ignored. A consumer entry without `name` is logged as a warning |
+| A provider has more than 32 services that can be linked by class | Only the first 32 in `services.json` get class links, and the Pantavisor log says `'<container>' has more than 32 services with a class: only the first 32 get class links`. Services without a class, or that get no class link for another reason in this table, do not count. Requirements by name are not affected |
+| Two entries of one consumer match the same service | One link, with the `role` of the first matching entry: `required` before `optional`, each in file order |
+
+A container that exports a service name another container already exports removes
+the class links of both, so it cannot take over the name: if a class link
+disappears after an install, look for
+`no class links to '<service name>' from '<container>': another container exports it too`
+in the Pantavisor log.
+
+Put class entries in `optional`. Under `required` they work the same and never
+fail the revision, but a Pantavisor without this feature refuses a revision with
+a required entry that has no `name`. Such a Pantavisor ignores a class entry in
+`optional` and `class` in `services.json`: the consumer gets no socket and there
+is no error.
+
+`class` has no effect on hosted system bus `owns` entries, which have their own
+`allow` list.
+
+#### Which changes restart which container
+
+| Change in the new revision | Restarted |
+|----------------------------|-----------|
+| A new provider of a class | No running container. The provider starts and the consumers get the socket |
+| The provider is removed | The provider stops. Consumers keep running and the socket is removed from them |
+| The provider's `services.json` is edited, also if only `class` changes | The provider |
+| The consumer's `run.json` is edited, also to accept a class | The consumer |
+
+A container with restart policy `system` reboots the device instead, as for any
+other change of its manifests.
+
+#### Removed links
+
+`pv-xconnect` removes a link that is no longer in the graph, of either kind, and
+deletes its socket from the consumer. It logs `Removing link <consumer>/<name>`.
+It deletes only the socket file it placed: a file the consumer put at that path
+since then stays. It also stays if the directory holding it is a symbolic link.
+Device nodes of `drm` links stay. This happens on the next reconcile, at most 15
+seconds later.
+
+#### A path that holds another file
+
+A socket link of any kind replaces only a socket. If the `target` path in the
+consumer holds a regular file, a symbolic link or anything else, the link is not
+set up and that file stays. `pv-xconnect` retries and logs, from time to time:
+
+```
+Failed to add link for foo-ui (attempt 1): the path exists and is not a socket
+```
+
 ### Consumer (`args.json` / `run.json`)
 Containers that consume services define their requirements in `args.json` during creation (e.g., with `pvr app add --arg-json args.json`). These are then rendered into the final `run.json` manifest.
 

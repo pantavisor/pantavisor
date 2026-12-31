@@ -111,8 +111,7 @@ static int wayland_on_link_added(struct pvx_link *link)
 		xc_debug("%s: Injecting Wayland socket %s into pid %d\n",
 			 MODULE_NAME, link->consumer_socket,
 			 link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link->consumer_socket,
-						   link->consumer_pid);
+		fd = pvx_helper_inject_unix_socket(link);
 	} else {
 		// Host-side listener
 		xc_debug("%s: Creating host-side Wayland socket %s\n",
@@ -130,9 +129,11 @@ static int wayland_on_link_added(struct pvx_link *link)
 	}
 
 	if (fd < 0) {
-		fprintf(stderr, "%s: Failed to create socket for %s\n",
-			MODULE_NAME, link->consumer_socket);
-		return -1;
+		// main.c reports this one, at a limited rate
+		if (fd != PVX_ERR_NOT_SOCKET)
+			fprintf(stderr, "%s: Failed to create socket for %s\n",
+				MODULE_NAME, link->consumer_socket);
+		return fd;
 	}
 
 	link->listener =
