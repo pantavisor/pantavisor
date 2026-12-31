@@ -160,6 +160,10 @@ static const char *link_refusal(struct pvx_link *link)
 	    pvx_helper_parse_tcp(link->consumer_socket, &link->consumer_addr,
 				 &link->consumer_addr_len))
 		return "not a TCP address";
+	if (provider == PVX_ADDR_TCP &&
+	    pvx_helper_parse_tcp(link->provider_socket, &link->provider_addr,
+				 &link->provider_addr_len))
+		return "not a TCP address";
 	return NULL;
 }
 
@@ -390,6 +394,7 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	// a different start time afterwards means the pid was reused meanwhile
 	unsigned long long start = pvx_helper_pid_start(link->consumer_pid);
 	link->consumer_start = start;
+	link->provider_start = pvx_helper_pid_start(link->provider_pid);
 	int rc = plugin->on_link_added(link);
 	int err = errno;
 	const char *reason = "";

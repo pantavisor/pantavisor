@@ -517,6 +517,7 @@ static void rest_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 	}
 	if (rest_header_value(s->role, sizeof(s->role), link->role))
 		s->role[0] = '\0';
+	s->proxy.on_no_provider = PVX_FAIL_HTTP;
 	pvx_proxy_start(&s->proxy, link, fd, rest_client_read_cb,
 			rest_provider_read_cb);
 }

@@ -48,6 +48,11 @@ struct pvx_link {
 	// set when the consumer socket is a TCP address, length 0 for a path
 	struct sockaddr_storage consumer_addr;
 	socklen_t consumer_addr_len;
+	// the same for the provider socket
+	struct sockaddr_storage provider_addr;
+	socklen_t provider_addr_len;
+	// tells the provider apart from a later process with the same pid
+	unsigned long long provider_start;
 	bool refused; // cannot be set up as written
 	bool default_path; // consumer_socket was not given as a target
 

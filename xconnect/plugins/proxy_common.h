@@ -49,6 +49,9 @@ struct pvx_proxy {
 	struct bufferevent *be_provider;
 	int client_eof;
 	int provider_eof;
+	int provider_connected;
+	// what a consumer is told when the provider cannot be reached
+	enum { PVX_FAIL_CLOSE, PVX_FAIL_RESET, PVX_FAIL_HTTP } on_no_provider;
 	struct event *linger;
 	// optional, for a plugin that keeps track of its sessions
 	void (*on_free)(struct pvx_proxy *p);

@@ -26,6 +26,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <event2/event.h>
 #include <event2/buffer.h>
 #include <event2/util.h>
@@ -169,14 +171,101 @@ void pvx_proxy_touch(struct pvx_proxy *p)
 		proxy_bump_linger(p);
 }
 
+// A TCP address that never answers would hold the session for minutes
+#define PVX_PROXY_CONNECT_SECS 10
+
+// Time a consumer has to take the 503 and close
+#define PVX_PROXY_503_SECS 5
+
+static void refused_read_cb(struct bufferevent *bev, void *ctx)
+{
+	struct evbuffer *in = bufferevent_get_input(bev);
+	(void)ctx;
+
+	evbuffer_drain(in, evbuffer_get_length(in));
+}
+
+// The answer is out. Closing with unread input would reset and lose it
+static void refused_write_cb(struct bufferevent *bev, void *ctx)
+{
+	struct pvx_proxy *p = ctx;
+
+	if (p->client_eof)
+		pvx_proxy_free(p);
+	else
+		shutdown(bufferevent_getfd(bev), SHUT_WR);
+}
+
+static void refused_event_cb(struct bufferevent *bev, short events, void *ctx)
+{
+	struct pvx_proxy *p = ctx;
+
+	// a consumer may stop sending before the answer is out
+	if ((events & BEV_EVENT_EOF) &&
+	    evbuffer_get_length(bufferevent_get_output(bev))) {
+		p->client_eof = 1;
+		bufferevent_disable(bev, EV_READ);
+		return;
+	}
+	if (events & (BEV_EVENT_EOF | BEV_EVENT_ERROR | BEV_EVENT_TIMEOUT))
+		pvx_proxy_free(p);
+}
+
+// Tell the consumer that there is no provider and end the session
+static void proxy_no_provider(struct pvx_proxy *p)
+{
+	struct timeval tv = { PVX_PROXY_503_SECS, 0 };
+	struct linger reset = { 1, 0 };
+
+	// the graph may already name a new provider process
+	pvx_reconcile_kick();
+
+	if (p->be_provider) {
+		bufferevent_free(p->be_provider);
+		p->be_provider = NULL;
+	}
+
+	if (p->on_no_provider != PVX_FAIL_HTTP) {
+		// a reset, so that it does not look like an empty answer
+		if (p->on_no_provider == PVX_FAIL_RESET)
+			setsockopt(bufferevent_getfd(p->be_client), SOL_SOCKET,
+				   SO_LINGER, &reset, sizeof(reset));
+		pvx_proxy_free(p);
+		return;
+	}
+
+	bufferevent_setwatermark(p->be_client, EV_READ | EV_WRITE, 0, 0);
+	bufferevent_setcb(p->be_client, refused_read_cb, refused_write_cb,
+			  refused_event_cb, p);
+	bufferevent_set_timeouts(p->be_client, &tv, &tv);
+	evbuffer_add_printf(bufferevent_get_output(p->be_client),
+			    "HTTP/1.1 503 Service Unavailable\r\n"
+			    "Content-Length: 0\r\n"
+			    "Connection: close\r\n\r\n");
+	bufferevent_enable(p->be_client,
+			   p->client_eof ? EV_WRITE : EV_READ | EV_WRITE);
+}
+
 void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx)
 {
 	struct pvx_proxy *p = ctx;
 
-	if (events & BEV_EVENT_ERROR) {
+	if ((events & BEV_EVENT_CONNECTED) && bev == p->be_provider) {
+		p->provider_connected = 1;
+		bufferevent_set_timeouts(bev, NULL, NULL);
+	}
+
+
+	// only connecting to the provider has a time limit
+	if (events & (BEV_EVENT_ERROR | BEV_EVENT_TIMEOUT)) {
 		// A failing provider likely means a stale link: reconcile soon.
-		if (bev == p->be_provider)
+		if (bev == p->be_provider) {
+			if (!p->provider_connected && p->on_no_provider) {
+				proxy_no_provider(p);
+				return;
+			}
 			pvx_reconcile_kick();
+		}
 		// A peer errored (e.g. write to a closed consumer): drop the pair.
 		pvx_proxy_free(p);
 		return;
@@ -272,49 +361,96 @@ int pvx_proxy_listen(struct pvx_link *link, evconnlistener_cb accept_cb)
 	return 0;
 }
 
+static int provider_runs(const struct pvx_link *link)
+{
+	return link->provider_pid > 0 && link->provider_start &&
+	       pvx_helper_pid_start(link->provider_pid) == link->provider_start;
+}
+
+// A bufferevent for the provider side and the address to connect it to
+static struct bufferevent *provider_bufferevent(const struct pvx_link *link,
+						struct sockaddr_storage *addr,
+						socklen_t *len)
+{
+	struct sockaddr_un *sun = (struct sockaddr_un *)addr;
+	evutil_socket_t fd = -1;
+	int on = 1;
+
+	if (link->provider_addr_len) {
+		// made in the provider's namespace, connected from ours
+		fd = pvx_helper_netns_socket(link->provider_pid,
+					     link->provider_start,
+					     link->provider_addr.ss_family);
+		if (fd < 0)
+			return NULL;
+		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+		*addr = link->provider_addr;
+		*len = link->provider_addr_len;
+	} else {
+		// the provider's path is reached through its root directory
+		memset(addr, 0, sizeof(*addr));
+		sun->sun_family = AF_UNIX;
+		snprintf(sun->sun_path, sizeof(sun->sun_path),
+			 "/proc/%d/root%s", link->provider_pid,
+			 link->provider_socket);
+		*len = sizeof(*sun);
+	}
+
+	struct bufferevent *bev = bufferevent_socket_new(
+		pvx_get_base(), fd,
+		BEV_OPT_CLOSE_ON_FREE | BEV_OPT_DEFER_CALLBACKS);
+	if (!bev && fd >= 0)
+		close(fd);
+	return bev;
+}
+
 void pvx_proxy_start(struct pvx_proxy *p, const struct pvx_link *link,
 		     evutil_socket_t fd, bufferevent_data_cb client_read,
 		     bufferevent_data_cb provider_read)
 {
-	struct event_base *base = pvx_get_base();
-	char provider_path[256];
-	struct sockaddr_un sun;
-
-	// the provider's path is reached through its root directory
-	if (link->provider_pid > 0) {
-		snprintf(provider_path, sizeof(provider_path),
-			 "/proc/%d/root%s", link->provider_pid,
-			 link->provider_socket);
-	} else {
-		strncpy(provider_path, link->provider_socket,
-			sizeof(provider_path) - 1);
-		provider_path[sizeof(provider_path) - 1] = '\0';
-	}
+	struct sockaddr_storage addr;
+	socklen_t len;
 
 	// DEFER_CALLBACKS keeps bufferevent_socket_connect() from invoking our
 	// event callback re-entrantly on an immediate connect failure (which
 	// would free the session while we still use it below), and makes
 	// freeing a bufferevent from within its own callback safe.
-	p->be_client = bufferevent_socket_new(
-		base, fd, BEV_OPT_CLOSE_ON_FREE | BEV_OPT_DEFER_CALLBACKS);
-	p->be_provider = bufferevent_socket_new(
-		base, -1, BEV_OPT_CLOSE_ON_FREE | BEV_OPT_DEFER_CALLBACKS);
-
-	// Register callbacks before connecting so a deferred error is handled.
+	p->be_client = bufferevent_socket_new(pvx_get_base(), fd,
+					      BEV_OPT_CLOSE_ON_FREE |
+						      BEV_OPT_DEFER_CALLBACKS);
+	if (!p->be_client) {
+		close(fd);
+		pvx_proxy_free(p);
+		return;
+	}
 	bufferevent_setcb(p->be_client, client_read, NULL, pvx_proxy_event_cb,
 			  p);
+
+	if (!provider_runs(link)) {
+		proxy_no_provider(p);
+		return;
+	}
+
+	p->be_provider = provider_bufferevent(link, &addr, &len);
+	if (!p->be_provider) {
+		proxy_no_provider(p);
+		return;
+	}
+	// Register callbacks before connecting so a deferred error is handled.
 	bufferevent_setcb(p->be_provider, provider_read, NULL,
 			  pvx_proxy_event_cb, p);
 
-	memset(&sun, 0, sizeof(sun));
-	sun.sun_family = AF_UNIX;
-	strncpy(sun.sun_path, provider_path, sizeof(sun.sun_path) - 1);
+	if (link->provider_addr_len) {
+		struct timeval tv = { PVX_PROXY_CONNECT_SECS, 0 };
 
-	if (bufferevent_socket_connect(p->be_provider, (struct sockaddr *)&sun,
-				       sizeof(sun)) < 0) {
+		bufferevent_set_timeouts(p->be_provider, NULL, &tv);
+	}
+
+	if (bufferevent_socket_connect(p->be_provider, (struct sockaddr *)&addr,
+				       len) < 0) {
 		fprintf(stderr, "Could not connect to provider socket %s\n",
-			provider_path);
-		pvx_proxy_free(p);
+			link->provider_socket);
+		proxy_no_provider(p);
 		return;
 	}
 
