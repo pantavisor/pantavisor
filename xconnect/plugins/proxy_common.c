@@ -250,7 +250,8 @@ int pvx_proxy_listen(struct pvx_link *link, evconnlistener_cb accept_cb)
 
 	xc_debug("pvx-%s: Injecting socket %s into pid %d\n", link->type,
 		 link->consumer_socket, link->consumer_pid);
-	int fd = pvx_helper_inject_unix_socket(link);
+	int fd = link->consumer_addr_len ? pvx_helper_inject_tcp_socket(link) :
+					   pvx_helper_inject_unix_socket(link);
 	if (fd < 0)
 		return fd;
 

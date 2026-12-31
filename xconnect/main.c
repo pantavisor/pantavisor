@@ -7,6 +7,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <event2/event.h>
 #include <event2/bufferevent.h>
 #include <event2/buffer.h>
@@ -138,6 +140,43 @@ static bool class_link_allowed(const char *json, jsmntok_t *itok, int obj_tokc,
 	return !strcmp(path, link->consumer_socket);
 }
 
+// Why the link cannot be set up as written, NULL if it can
+static const char *link_refusal(struct pvx_link *link)
+{
+	enum pvx_addr_form consumer =
+		link->default_path ? PVX_ADDR_PATH :
+				     pvx_addr_form(link->consumer_socket);
+	enum pvx_addr_form provider = pvx_addr_form(link->provider_socket);
+
+	if (consumer == PVX_ADDR_UNKNOWN || provider == PVX_ADDR_UNKNOWN)
+		return "unknown address form";
+	if (consumer != PVX_ADDR_TCP && provider != PVX_ADDR_TCP)
+		return NULL;
+	if (strcmp(link->plugin->type, "unix") &&
+	    strcmp(link->plugin->type, "rest"))
+		return "this type takes no TCP address";
+	if (consumer == PVX_ADDR_TCP &&
+	    pvx_helper_parse_tcp(link->consumer_socket, &link->consumer_addr,
+				 &link->consumer_addr_len))
+		return "not a TCP address";
+	return NULL;
+}
+
+static bool is_loopback(const struct sockaddr_storage *addr)
+{
+	if (addr->ss_family == AF_INET6)
+		return IN6_IS_ADDR_LOOPBACK(
+			&((const struct sockaddr_in6 *)addr)->sin6_addr);
+	return (ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr) >>
+		24) == IN_LOOPBACKNET;
+}
+
+// A consumer that stopped keeps its pid in the graph
+static bool process_gone(int pid, unsigned long long start)
+{
+	return pid > 0 && pvx_helper_pid_start(pid) != start;
+}
+
 static int parse_pid_field(const char *json, const char *key, jsmntok_t *tokv,
 			   int tokc)
 {
@@ -200,9 +239,11 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 	if (target && target[0]) {
 		link->consumer_socket = strdup(target);
 	} else if (link->interface && link->interface[0]) {
+		link->default_path = true;
 		link->consumer_socket = strdup(link->interface);
 	} else {
 		char path[PATH_MAX];
+		link->default_path = true;
 		snprintf(path, sizeof(path), "/tmp/pvx_%s_%s.sock",
 			 link->consumer, link->name);
 		link->consumer_socket = strdup(path);
@@ -243,8 +284,48 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	struct pvx_link *existing =
 		find_link(link->consumer, link->name, link->consumer_socket);
 
-	// a consumer that has not started has no place for the link yet
-	if (!link->consumer_pid && !(existing && existing->established)) {
+	const char *refusal = link_refusal(link);
+	if (refusal) {
+		if (existing && existing->refused &&
+		    !strcmp(existing->provider_socket, link->provider_socket)) {
+			existing->seen = true;
+			pvx_link_free(link);
+			return;
+		}
+		if (existing) {
+			if (existing->listener)
+				pvx_helper_remove_unix_socket(existing);
+			dl_list_del(&existing->list);
+			pvx_link_free(existing);
+		}
+		fprintf(stderr, "Refusing link %s/%s (%s -> %s): %s\n",
+			link->consumer, link->name, link->consumer_socket,
+			link->provider_socket, refusal);
+		// listed so that it is reported once
+		link->refused = true;
+		link->seen = true;
+		dl_list_init(&link->list);
+		dl_list_add_tail(&g_links, &link->list);
+		return;
+	}
+
+	// an open listener would keep a stopped consumer's namespace alive.
+	// Pid 0 says it stopped, also while the old process is still there
+	if (existing && existing->established &&
+	    (!link->consumer_pid ||
+	     (link->consumer_pid == existing->consumer_pid &&
+	      process_gone(existing->consumer_pid, existing->consumer_start)))) {
+		printf("Closing link %s/%s: the consumer stopped\n",
+		       link->consumer, link->name);
+		dl_list_del(&existing->list);
+		pvx_link_free(existing);
+		existing = NULL;
+		g_unsettled = true;
+	}
+
+	// a consumer that does not run has no place for the link
+	if (!(existing && existing->established) &&
+	    !(link->consumer_pid && pvx_helper_pid_start(link->consumer_pid))) {
 		xc_debug("Waiting for consumer %s of %s\n", link->consumer,
 			 link->name);
 		if (existing) {
@@ -306,18 +387,22 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		       link->consumer_socket);
 
 	// a different start time afterwards means the pid was reused meanwhile
-	unsigned long long start =
-		link->consumer_pid > 0 ?
-			pvx_helper_pid_start(link->consumer_pid) :
-			0;
+	unsigned long long start = pvx_helper_pid_start(link->consumer_pid);
+	link->consumer_start = start;
 	int rc = plugin->on_link_added(link);
+	int err = errno;
 	const char *reason = "";
+	char addr_reason[128];
 
 	if (rc == PVX_ERR_NOT_SOCKET) {
 		reason = ": the path exists and is not a socket";
-	} else if (!rc && link->consumer_pid > 0 &&
-		   (!start ||
-		    pvx_helper_pid_start(link->consumer_pid) != start)) {
+	} else if (rc == PVX_ERR_ADDR) {
+		snprintf(addr_reason, sizeof(addr_reason),
+			 ": %s is %s in the consumer", link->consumer_socket,
+			 err == EADDRINUSE ? "in use" : "not available");
+		reason = addr_reason;
+	} else if (!rc && (!start ||
+			   pvx_helper_pid_start(link->consumer_pid) != start)) {
 		reason = ": the consumer process changed";
 		rc = -1;
 	}
@@ -337,8 +422,13 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		link->fails = 0;
 		link->established = true;
 		link->seen = true;
-		link->consumer_start = start;
 		printf("Link established: %s/%s\n", link->consumer, link->name);
+		if (link->consumer_addr_len &&
+		    !strcmp(link->plugin->type, "rest") &&
+		    !is_loopback(&link->consumer_addr))
+			printf("Link %s/%s: whoever can reach %s is presented as %s\n",
+			       link->consumer, link->name,
+			       link->consumer_socket, link->consumer);
 	}
 }
 
@@ -627,6 +717,9 @@ int main(int argc, char **argv)
 	}
 
 	dl_list_init(&g_links);
+
+	if (pvx_helper_init())
+		return 1;
 
 	signal_event = evsignal_new(g_base, SIGINT, signal_cb, (void *)g_base);
 	if (!signal_event || event_add(signal_event, NULL) < 0) {

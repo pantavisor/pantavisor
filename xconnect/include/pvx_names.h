@@ -40,6 +40,21 @@ static inline bool pvx_service_name_is_plain(const char *name)
 			    "0123456789._-") == len;
 }
 
+// What a "target" or "socket" value names
+enum pvx_addr_form { PVX_ADDR_PATH, PVX_ADDR_TCP, PVX_ADDR_UNKNOWN };
+
+#define PVX_TCP_PREFIX "tcp:"
+
+static inline enum pvx_addr_form pvx_addr_form(const char *value)
+{
+	if (!strncmp(value, PVX_TCP_PREFIX, strlen(PVX_TCP_PREFIX)))
+		return PVX_ADDR_TCP;
+	// "null" is what an entry without a target gets, it stays a path
+	if (value[0] == '/' || !strcmp(value, "null"))
+		return PVX_ADDR_PATH;
+	return PVX_ADDR_UNKNOWN;
+}
+
 // Writes path with "//" and "/./" collapsed. False if it has a ".." part
 static inline bool pvx_path_normalize(const char *path, char *out, size_t size)
 {
