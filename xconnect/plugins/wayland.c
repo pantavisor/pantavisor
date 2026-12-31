@@ -62,6 +62,7 @@ static void wayland_on_accept(struct evconnlistener *listener,
 		close(fd);
 		return;
 	}
+	pvx_proxy_count(p, link);
 
 	// DEFER_CALLBACKS keeps bufferevent_socket_connect() from invoking our
 	// event callback re-entrantly on an immediate connect failure (which
@@ -126,7 +127,7 @@ static int wayland_on_link_added(struct pvx_link *link)
 	}
 
 	// Survive fd exhaustion instead of busy-looping on accept().
-	pvx_listener_set_emfile_backoff(link->listener);
+	pvx_listener_guard(link);
 
 	return 0;
 }

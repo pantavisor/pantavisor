@@ -58,6 +58,7 @@ struct pvx_link {
 
 	struct pvx_plugin *plugin;
 	struct evconnlistener *listener;
+	struct pvx_gate *gate; // owned by proxy_common.c
 	void *plugin_data;
 	bool established; // Track if link setup completed
 	unsigned fails; // attempts that failed in a row

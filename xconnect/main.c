@@ -20,6 +20,7 @@
 
 #include "include/xconnect.h"
 #include "include/pvx_names.h"
+#include "plugins/proxy_common.h"
 
 #define PV_CTRL_SOCKET "/run/pantavisor/pv/pv-ctrl"
 // Reconcile interval backs off from MIN to MAX while the graph is steady
@@ -101,8 +102,7 @@ static void pvx_link_close(struct pvx_link *link)
 	// socket and prevents a listener/fd leak when a link is replaced (e.g.
 	// on container restart) or retried.
 	if (link->listener) {
-		evconnlistener_free(link->listener);
-		link->listener = NULL;
+		pvx_listener_close(link);
 	}
 }
 

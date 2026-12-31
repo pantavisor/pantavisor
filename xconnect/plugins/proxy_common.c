@@ -47,8 +47,65 @@
 #define PVX_PROXY_BUFFER_HIGH (1024 * 1024)
 #define PVX_PROXY_BUFFER_LOW (256 * 1024)
 
+// Connections of one link that are served at the same time
+#define PVX_LINK_SESSIONS_MAX 256
+
 /* How long to pause a listener after running out of file descriptors. */
 #define PVX_EMFILE_BACKOFF_SECS 2
+
+// Accepting on the listener of a link. Lives as long as a session of it does
+struct pvx_gate {
+	struct evconnlistener *listener; // NULL once the link let go of it
+	struct event *backoff;
+	unsigned sessions;
+	int full; // at the limit, not accepting
+	int logged; // until the number of sessions has come down again
+	char *consumer;
+	char *name;
+};
+
+static void gate_free_if_unused(struct pvx_gate *g)
+{
+	if (g->listener || g->sessions)
+		return;
+	free(g->consumer);
+	free(g->name);
+	free(g);
+}
+
+static void gate_leave(struct pvx_gate *g)
+{
+	g->sessions--;
+	if (g->sessions < PVX_LINK_SESSIONS_MAX * 3 / 4)
+		g->logged = 0;
+	if (g->full && g->listener) {
+		g->full = 0;
+		if (!evtimer_pending(g->backoff, NULL))
+			evconnlistener_enable(g->listener);
+	}
+	gate_free_if_unused(g);
+}
+
+// Count a session. At the limit further connections wait in the backlog
+void pvx_proxy_count(struct pvx_proxy *p, const struct pvx_link *link)
+{
+	struct pvx_gate *g = link->gate;
+
+	if (!g)
+		return;
+	p->gate = g;
+	if (++g->sessions < PVX_LINK_SESSIONS_MAX)
+		return;
+
+	g->full = 1;
+	evconnlistener_disable(g->listener);
+	if (!g->logged) {
+		fprintf(stderr,
+			"pvx: link %s/%s has %d connections open, further ones wait\n",
+			g->consumer, g->name, PVX_LINK_SESSIONS_MAX);
+		g->logged = 1;
+	}
+}
 
 struct bufferevent *pvx_proxy_peer(const struct pvx_proxy *p,
 				   struct bufferevent *bev)
@@ -68,6 +125,8 @@ void pvx_proxy_free(struct pvx_proxy *p)
 		bufferevent_free(p->be_client);
 	if (p->be_provider)
 		bufferevent_free(p->be_provider);
+	if (p->gate)
+		gate_leave(p->gate);
 	free(p);
 }
 
@@ -340,9 +399,12 @@ void pvx_proxy_event_cb(struct bufferevent *bev, short events, void *ctx)
 
 static void listener_reenable_cb(evutil_socket_t fd, short what, void *arg)
 {
+	struct pvx_gate *g = arg;
 	(void)fd;
 	(void)what;
-	evconnlistener_enable((struct evconnlistener *)arg);
+
+	if (!g->full)
+		evconnlistener_enable(g->listener);
 }
 
 static void listener_error_cb(struct evconnlistener *lev, void *ctx)
@@ -353,7 +415,6 @@ static void listener_error_cb(struct evconnlistener *lev, void *ctx)
 	int err = EVUTIL_SOCKET_ERROR();
 
 	if (err == EMFILE || err == ENFILE) {
-		struct event_base *base = pvx_get_base();
 		struct timeval tv = { PVX_EMFILE_BACKOFF_SECS, 0 };
 
 		fprintf(stderr,
@@ -361,9 +422,7 @@ static void listener_error_cb(struct evconnlistener *lev, void *ctx)
 			who, name, strerror(err), PVX_EMFILE_BACKOFF_SECS);
 
 		evconnlistener_disable(lev);
-		if (!base ||
-		    event_base_once(base, -1, EV_TIMEOUT, listener_reenable_cb,
-				    lev, &tv) < 0)
+		if (!link->gate || evtimer_add(link->gate->backoff, &tv) < 0)
 			evconnlistener_enable(lev);
 		return;
 	}
@@ -372,11 +431,40 @@ static void listener_error_cb(struct evconnlistener *lev, void *ctx)
 		strerror(err));
 }
 
-void pvx_listener_set_emfile_backoff(struct evconnlistener *lev)
+void pvx_listener_guard(struct pvx_link *link)
 {
-	if (!lev)
+	struct pvx_gate *g = calloc(1, sizeof(*g));
+
+	if (!g)
 		return;
-	evconnlistener_set_error_cb(lev, listener_error_cb);
+	g->listener = link->listener;
+	g->consumer = strdup(link->consumer);
+	g->name = strdup(link->name);
+	g->backoff = evtimer_new(pvx_get_base(), listener_reenable_cb, g);
+	if (!g->consumer || !g->name || !g->backoff) {
+		if (g->backoff)
+			event_free(g->backoff);
+		g->listener = NULL;
+		gate_free_if_unused(g);
+		return;
+	}
+	link->gate = g;
+	evconnlistener_set_error_cb(link->listener, listener_error_cb);
+}
+
+void pvx_listener_close(struct pvx_link *link)
+{
+	struct pvx_gate *g = link->gate;
+
+	if (g) {
+		// the pending timer must not reach a freed listener
+		event_free(g->backoff);
+		g->listener = NULL;
+		gate_free_if_unused(g);
+		link->gate = NULL;
+	}
+	evconnlistener_free(link->listener);
+	link->listener = NULL;
 }
 
 int pvx_proxy_listen(struct pvx_link *link, evconnlistener_cb accept_cb)
@@ -402,7 +490,7 @@ int pvx_proxy_listen(struct pvx_link *link, evconnlistener_cb accept_cb)
 	}
 
 	// Survive fd exhaustion instead of busy-looping on accept().
-	pvx_listener_set_emfile_backoff(link->listener);
+	pvx_listener_guard(link);
 
 	return 0;
 }
@@ -469,6 +557,7 @@ void pvx_proxy_start(struct pvx_proxy *p, const struct pvx_link *link,
 		pvx_proxy_free(p);
 		return;
 	}
+	pvx_proxy_count(p, link);
 	bufferevent_setcb(p->be_client, client_read, NULL, pvx_proxy_event_cb,
 			  p);
 

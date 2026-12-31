@@ -27,6 +27,7 @@
 #include <event2/listener.h>
 
 struct pvx_link;
+struct pvx_gate;
 
 /*
  * Shared bidirectional proxy session used by the stream plugins (unix, rest,
@@ -58,6 +59,7 @@ struct pvx_proxy {
 	// what a consumer is told when the provider cannot be reached
 	enum { PVX_FAIL_CLOSE, PVX_FAIL_RESET, PVX_FAIL_HTTP } on_no_provider;
 	struct event *linger;
+	struct pvx_gate *gate; // counts the sessions of the link
 	// optional, for a plugin that keeps track of its sessions
 	void (*on_free)(struct pvx_proxy *p);
 };
@@ -95,12 +97,17 @@ void pvx_proxy_start(struct pvx_proxy *p, const struct pvx_link *link,
 		     bufferevent_data_cb provider_read);
 
 /*
- * Install an error callback on a proxy listener that survives fd exhaustion.
- * libevent's default on an accept() EMFILE/ENFILE is to log and retry
- * immediately, spinning the loop and flooding the log. Instead we disable the
- * listener and re-enable it after a short back-off. The listener's user arg
- * (a struct pvx_link *) is reused to label log lines with the service name.
+ * Look after the listener of a link: count its sessions, and survive fd
+ * exhaustion. libevent's default on an accept() EMFILE/ENFILE is to log and
+ * retry immediately, spinning the loop and flooding the log. Instead we disable
+ * the listener and re-enable it after a short back-off.
  */
-void pvx_listener_set_emfile_backoff(struct evconnlistener *lev);
+void pvx_listener_guard(struct pvx_link *link);
+
+/* Free the listener of a link. Open sessions run on. */
+void pvx_listener_close(struct pvx_link *link);
+
+/* Count `p` as a session of the link, up to a limit. pvx_proxy_start() does. */
+void pvx_proxy_count(struct pvx_proxy *p, const struct pvx_link *link);
 
 #endif /* PVX_PROXY_COMMON_H */
