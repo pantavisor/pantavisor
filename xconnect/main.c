@@ -36,8 +36,6 @@ static int g_interval = RECONCILE_MIN_SEC;
 static bool g_unsettled; // a link was added/retried/failed this tick
 static bool g_kicked; // reconcile requested by a plugin or signal
 static char *g_last_graph;
-static char g_last_fail[256];
-static unsigned g_fail_repeat;
 static struct bufferevent *g_ctrl_bev; // the graph fetch in progress
 static char g_fetch_failure[128]; // last one logged, empty after success
 
@@ -88,11 +86,9 @@ static struct pvx_link *find_link(const char *consumer, const char *name,
 	return NULL;
 }
 
-static void pvx_link_free(struct pvx_link *link)
+// Closes what a link holds, the entry itself stays
+static void pvx_link_close(struct pvx_link *link)
 {
-	if (!link)
-		return;
-
 	// Let the plugin release any per-link resources before we drop the
 	// listener that owns the (possibly injected) listening socket.
 	if (link->plugin && link->plugin->on_link_removed)
@@ -105,7 +101,14 @@ static void pvx_link_free(struct pvx_link *link)
 		evconnlistener_free(link->listener);
 		link->listener = NULL;
 	}
+}
 
+static void pvx_link_free(struct pvx_link *link)
+{
+	if (!link)
+		return;
+
+	pvx_link_close(link);
 	free(link->name);
 	free(link->consumer);
 	free(link->role);
@@ -284,6 +287,9 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	} else if (existing) {
 		g_unsettled = true;
 		xc_debug("Retrying link: %s/%s\n", link->consumer, link->name);
+		// a new consumer process is reported from the start again
+		if (link->consumer_pid == existing->consumer_pid)
+			link->fails = existing->fails;
 		dl_list_del(&existing->list);
 		pvx_link_free(existing);
 	}
@@ -291,13 +297,8 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	dl_list_init(&link->list);
 	dl_list_add_tail(&g_links, &link->list);
 
-	char key[sizeof(g_last_fail)];
-	snprintf(key, sizeof(key), "%s/%s/%s", link->consumer, link->name,
-		 link->consumer_socket);
-	bool is_retry = !strcmp(key, g_last_fail);
-
-	if (is_retry)
-		xc_debug("Adding link: %s\n", key);
+	if (link->fails)
+		xc_debug("Adding link: %s/%s\n", link->consumer, link->name);
 	else
 		printf("Adding link: %s (pid=%d, %s) -> %s (inject to: %s)\n",
 		       link->consumer ? link->consumer : "unknown",
@@ -324,19 +325,16 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	if (rc < 0) {
 		g_unsettled = true;
 		// Log the first failure of a link, then only every Nth retry
-		if (!is_retry)
-			g_fail_repeat = 0;
-		if (g_fail_repeat++ % LINK_FAIL_LOG_EVERY == 0)
+		if (link->fails++ % LINK_FAIL_LOG_EVERY == 0)
 			fprintf(stderr,
 				"Failed to add link for %s (attempt %u)%s\n",
-				link->name, g_fail_repeat, reason);
-		snprintf(g_last_fail, sizeof(g_last_fail), "%s", key);
-		dl_list_del(&link->list);
-		pvx_link_free(link);
+				link->name, link->fails, reason);
+		// kept in the list, without a listener, for the next retry
+		pvx_link_close(link);
+		link->seen = true;
 	} else {
 		g_unsettled = true;
-		if (is_retry)
-			g_last_fail[0] = '\0';
+		link->fails = 0;
 		link->established = true;
 		link->seen = true;
 		link->consumer_start = start;
@@ -361,7 +359,8 @@ static bool path_in_use(const struct pvx_link *gone)
 	struct pvx_link *link;
 	dl_list_for_each(link, &g_links, struct pvx_link, list)
 	{
-		if (link->seen && !strcmp(link->consumer, gone->consumer) &&
+		if (link->listener && link->seen &&
+		    !strcmp(link->consumer, gone->consumer) &&
 		    same_path(link->consumer_socket, gone->consumer_socket))
 			return true;
 	}
@@ -378,8 +377,9 @@ static void remove_stale_links(void)
 			continue;
 
 		g_unsettled = true;
-		printf("Removing link %s/%s (%s)\n", link->consumer, link->name,
-		       link->consumer_socket);
+		if (link->established)
+			printf("Removing link %s/%s (%s)\n", link->consumer,
+			       link->name, link->consumer_socket);
 		dl_list_del(&link->list);
 		// only links with a listener put a socket in the consumer
 		if (link->listener && !path_in_use(link))

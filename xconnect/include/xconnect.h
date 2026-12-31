@@ -49,6 +49,7 @@ struct pvx_link {
 	struct evconnlistener *listener;
 	void *plugin_data;
 	bool established; // Track if link setup completed
+	unsigned fails; // attempts that failed in a row
 	bool seen; // still in the graph on the current reconcile
 	// tells the consumer apart from a later process with the same pid
 	unsigned long long consumer_start;
