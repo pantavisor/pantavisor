@@ -240,6 +240,18 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	struct pvx_link *existing =
 		find_link(link->consumer, link->name, link->consumer_socket);
 
+	// a consumer that has not started has no place for the link yet
+	if (!link->consumer_pid && !(existing && existing->established)) {
+		xc_debug("Waiting for consumer %s of %s\n", link->consumer,
+			 link->name);
+		if (existing) {
+			dl_list_del(&existing->list);
+			pvx_link_free(existing);
+		}
+		pvx_link_free(link);
+		return;
+	}
+
 	if (existing && existing->established) {
 		// The key survives a container restart, but a restarted peer's pid
 		// changes: the old proxy would keep connecting to the dead provider
@@ -255,6 +267,9 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 			link->provider_pid &&
 			link->provider_pid != existing->provider_pid;
 		if (!cpid_changed && !ppid_changed) {
+			// the link stays, but must forget a provider that stopped
+			if (!link->provider_pid)
+				existing->provider_pid = 0;
 			existing->seen = true;
 			pvx_link_free(link);
 			return;

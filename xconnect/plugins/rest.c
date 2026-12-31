@@ -570,23 +570,9 @@ static int rest_on_link_added(struct pvx_link *link)
 	struct event_base *base = pvx_get_base();
 	int fd;
 
-	if (link->consumer_pid > 0) {
-		xc_debug("%s: Injecting REST socket %s into pid %d\n",
-			 MODULE_NAME, link->consumer_socket,
-			 link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link);
-	} else {
-		fd = socket(AF_UNIX, SOCK_STREAM, 0);
-		struct sockaddr_un sun;
-		memset(&sun, 0, sizeof(sun));
-		sun.sun_family = AF_UNIX;
-		strncpy(sun.sun_path, link->consumer_socket,
-			sizeof(sun.sun_path) - 1);
-		unlink(link->consumer_socket);
-		bind(fd, (struct sockaddr *)&sun, sizeof(sun));
-		listen(fd, 10);
-		evutil_make_socket_nonblocking(fd);
-	}
+	xc_debug("%s: Injecting REST socket %s into pid %d\n", MODULE_NAME,
+		 link->consumer_socket, link->consumer_pid);
+	fd = pvx_helper_inject_unix_socket(link);
 
 	if (fd < 0)
 		return fd;

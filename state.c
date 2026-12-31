@@ -2090,6 +2090,18 @@ static const char *pvx_svc_type_to_str(service_type_t type)
 	}
 }
 
+// init_pid of a stopped container is stale, so check the status
+static bool xconnect_is_running(struct pv_platform *p)
+{
+	return pv_platform_is_started(p) || pv_platform_is_ready(p);
+}
+
+// 0 says "not running": the old pid may belong to another process by now
+static int xconnect_pid(struct pv_platform *p)
+{
+	return xconnect_is_running(p) ? p->init_pid : 0;
+}
+
 // class_name is NULL for links to a service the consumer asked for by name
 static void xconnect_graph_add_link(struct pv_json_ser *js,
 				    struct pv_platform *cp,
@@ -2103,11 +2115,11 @@ static void xconnect_graph_add_link(struct pv_json_ser *js,
 		pv_json_ser_key(js, "consumer");
 		pv_json_ser_string(js, cp->name);
 		pv_json_ser_key(js, "consumer_pid");
-		pv_json_ser_number(js, cp->init_pid);
+		pv_json_ser_number(js, xconnect_pid(cp));
 		pv_json_ser_key(js, "provider");
 		pv_json_ser_string(js, pp->name);
 		pv_json_ser_key(js, "provider_pid");
-		pv_json_ser_number(js, pp->init_pid);
+		pv_json_ser_number(js, xconnect_pid(pp));
 		pv_json_ser_key(js, "name");
 		pv_json_ser_string(js, exp->name);
 		pv_json_ser_key(js, "type");
@@ -2156,12 +2168,6 @@ static bool xconnect_is_socket_type(service_type_t type)
 {
 	return type == SVC_TYPE_REST || type == SVC_TYPE_UNIX ||
 	       type == SVC_TYPE_DBUS || type == SVC_TYPE_WAYLAND;
-}
-
-// init_pid of a stopped container is stale, so check the status
-static bool xconnect_is_running(struct pv_platform *p)
-{
-	return pv_platform_is_started(p) || pv_platform_is_ready(p);
 }
 
 // True if a requirement of the consumer already covers this name or path
@@ -2390,7 +2396,7 @@ char *pv_state_get_xconnect_graph_json(struct pv_state *s)
 						pv_json_ser_key(&js,
 								"consumer_pid");
 						pv_json_ser_number(
-							&js, cp->init_pid);
+							&js, xconnect_pid(cp));
 						pv_json_ser_key(&js,
 								"provider");
 						pv_json_ser_string(&js, "_pv_");

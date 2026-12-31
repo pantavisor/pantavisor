@@ -165,7 +165,8 @@ int pvx_helper_inject_unix_socket(struct pvx_link *link)
 	char ns_path[PATH_MAX];
 	struct sockaddr_un sun;
 
-	if (!path)
+	// without a consumer process the path would be taken on the host
+	if (!path || pid <= 0)
 		return -1;
 
 	// 1. Save current namespace
