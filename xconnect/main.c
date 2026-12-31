@@ -23,6 +23,9 @@
 #define RECONCILE_MAX_SEC 15
 // Repeat a failing link's error only every Nth retry
 #define LINK_FAIL_LOG_EVERY 20
+// A longer answer from pv-ctrl is not taken for a graph
+#define GRAPH_RESPONSE_MAX (1024 * 1024)
+#define GRAPH_TIMEOUT_SEC 30
 
 static struct event_base *g_base;
 static struct dl_list g_links;
@@ -34,6 +37,8 @@ static bool g_kicked; // reconcile requested by a plugin or signal
 static char *g_last_graph;
 static char g_last_fail[256];
 static unsigned g_fail_repeat;
+static struct bufferevent *g_ctrl_bev; // the graph fetch in progress
+static char g_fetch_failure[128]; // last one logged, empty after success
 
 int pvx_debug;
 
@@ -274,20 +279,20 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	}
 }
 
-static void reconcile_graph(const char *json, bool changed)
+// False if json is not a complete graph, which leaves all links alone
+static bool reconcile_graph(const char *json, bool changed)
 {
-	jsmntok_t *tokv;
+	jsmntok_t *tokv = NULL;
 	int tokc;
 
-	if (jsmnutil_parse_json(json, &tokv, &tokc) < 0) {
-		fprintf(stderr, "Failed to parse graph JSON\n");
-		return;
+	if (jsmnutil_parse_json(json, &tokv, &tokc) <= 0 || !tokv) {
+		free(tokv);
+		return false;
 	}
 
 	if (tokv->type != JSMN_ARRAY) {
-		fprintf(stderr, "Graph JSON is not an array\n");
 		free(tokv);
-		return;
+		return false;
 	}
 
 	int count = jsmnutil_array_count(json, tokv);
@@ -301,7 +306,7 @@ static void reconcile_graph(const char *json, bool changed)
 	jsmntok_t **items = jsmnutil_get_array_toks(json, tokv);
 	if (!items) {
 		free(tokv);
-		return;
+		return false;
 	}
 
 	for (int i = 0; items[i]; i++) {
@@ -313,6 +318,7 @@ static void reconcile_graph(const char *json, bool changed)
 
 	jsmnutil_tokv_free(items);
 	free(tokv);
+	return true;
 }
 static void schedule_next(bool reset)
 {
@@ -346,43 +352,78 @@ void pvx_reconcile_kick(void)
 	}
 }
 
-static void ctrl_read_cb(struct bufferevent *bev, void *ctx)
+static void fetch_finish(bool reset)
 {
-	struct evbuffer *input = bufferevent_get_input(bev);
+	if (g_ctrl_bev)
+		bufferevent_free(g_ctrl_bev);
+	g_ctrl_bev = NULL;
+	schedule_next(reset);
+}
+
+static void fetch_fail(const char *why)
+{
+	// log again only when the reason changes
+	if (strncmp(g_fetch_failure, why, sizeof(g_fetch_failure) - 1))
+		fprintf(stderr, "Failed to fetch graph: %s\n", why);
+	snprintf(g_fetch_failure, sizeof(g_fetch_failure), "%s", why);
+	fetch_finish(true);
+}
+
+static void handle_response(struct evbuffer *input)
+{
 	size_t len = evbuffer_get_length(input);
 	char *data = malloc(len + 1);
+	if (!data) {
+		fetch_fail("out of memory");
+		return;
+	}
 	evbuffer_remove(input, data, len);
 	data[len] = '\0';
 
 	const char *msg;
-	int minor_version, status;
+	int minor_version, status = 0;
 	struct phr_header headers[100];
 	size_t msg_len, num_headers = 100;
 	int pret = phr_parse_response(data, len, &minor_version, &status, &msg,
 				      &msg_len, headers, &num_headers, 0);
-
-	bool reset = true;
-	if (pret > 0 && status == 200) {
-		const char *body = data + pret;
-		bool changed = !g_last_graph || strcmp(g_last_graph, body);
-
-		g_unsettled = false;
-		g_empty = false;
-		reconcile_graph(body, changed);
-		if (changed) {
-			free(g_last_graph);
-			g_last_graph = strdup(body);
-		}
-		// A link that settled this tick changes the graph's meaning
-		reset = (changed && !g_empty) || g_unsettled;
-	} else {
-		fprintf(stderr, "Failed to fetch graph: pret=%d, status=%d\n",
-			pret, status);
+	if (pret <= 0 || status != 200) {
+		char why[64];
+		snprintf(why, sizeof(why),
+			 "no usable response: pret=%d, status=%d", pret,
+			 status);
+		free(data);
+		fetch_fail(why);
+		return;
 	}
 
+	const char *body = data + pret;
+	bool changed = !g_last_graph || strcmp(g_last_graph, body);
+
+	g_unsettled = false;
+	g_empty = false;
+	if (!reconcile_graph(body, changed)) {
+		free(data);
+		fetch_fail("incomplete or invalid graph");
+		return;
+	}
+	if (g_fetch_failure[0])
+		printf("Fetched graph again\n");
+	g_fetch_failure[0] = '\0';
+	if (changed) {
+		free(g_last_graph);
+		g_last_graph = strdup(body);
+	}
 	free(data);
-	bufferevent_free(bev);
-	schedule_next(reset);
+	// A link that settled this tick changes the graph's meaning
+	fetch_finish((changed && !g_empty) || g_unsettled);
+}
+
+// The response stays in the input buffer until the server closes
+static void ctrl_read_cb(struct bufferevent *bev, void *ctx)
+{
+	if (evbuffer_get_length(bufferevent_get_input(bev)) >
+	    GRAPH_RESPONSE_MAX)
+		fetch_fail("response too long");
 }
 
 static void ctrl_event_cb(struct bufferevent *bev, short events, void *ctx)
@@ -392,35 +433,36 @@ static void ctrl_event_cb(struct bufferevent *bev, short events, void *ctx)
 		evbuffer_add_printf(
 			bufferevent_get_output(bev),
 			"GET /xconnect-graph HTTP/1.0\r\nHost: localhost\r\n\r\n");
-	} else if (events & (BEV_EVENT_ERROR | BEV_EVENT_EOF)) {
-		if (events & BEV_EVENT_ERROR) {
-			fprintf(stderr, "Error connecting to pv-ctrl: %s\n",
-				strerror(errno));
-		}
-		bufferevent_free(bev);
-		schedule_next(true);
+	} else if (events & BEV_EVENT_TIMEOUT) {
+		fetch_fail("timed out");
+	} else if (events & BEV_EVENT_ERROR) {
+		fetch_fail(strerror(errno));
+	} else if (events & BEV_EVENT_EOF) {
+		handle_response(bufferevent_get_input(bev));
 	}
 }
 
 static void fetch_graph(void)
 {
-	struct bufferevent *bev;
 	struct sockaddr_un sun;
+	struct timeval timeout = { GRAPH_TIMEOUT_SEC, 0 };
 
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
 	strncpy(sun.sun_path, PV_CTRL_SOCKET, sizeof(sun.sun_path) - 1);
 
-	bev = bufferevent_socket_new(g_base, -1, BEV_OPT_CLOSE_ON_FREE);
-	bufferevent_setcb(bev, ctrl_read_cb, NULL, ctrl_event_cb, NULL);
-	bufferevent_enable(bev, EV_READ | EV_WRITE);
-
-	if (bufferevent_socket_connect(bev, (struct sockaddr *)&sun,
-				       sizeof(sun)) < 0) {
-		fprintf(stderr, "Failed to initiate connection to pv-ctrl\n");
-		bufferevent_free(bev);
-		schedule_next(true);
+	g_ctrl_bev = bufferevent_socket_new(g_base, -1, BEV_OPT_CLOSE_ON_FREE);
+	if (!g_ctrl_bev) {
+		fetch_fail("out of memory");
+		return;
 	}
+	bufferevent_setcb(g_ctrl_bev, ctrl_read_cb, NULL, ctrl_event_cb, NULL);
+	bufferevent_set_timeouts(g_ctrl_bev, &timeout, &timeout);
+	bufferevent_enable(g_ctrl_bev, EV_READ | EV_WRITE);
+
+	if (bufferevent_socket_connect(g_ctrl_bev, (struct sockaddr *)&sun,
+				       sizeof(sun)) < 0)
+		fetch_fail("cannot connect to pv-ctrl");
 }
 
 static void signal_cb(evutil_socket_t fd, short event, void *arg)
@@ -500,6 +542,8 @@ int main(int argc, char **argv)
 
 	event_base_dispatch(g_base);
 
+	if (g_ctrl_bev)
+		bufferevent_free(g_ctrl_bev);
 	event_free(g_reconcile_timer);
 	event_free(signal_event);
 	event_free(term_event);
