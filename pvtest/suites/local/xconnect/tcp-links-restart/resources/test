@@ -1,0 +1,127 @@
+#!/bin/sh
+#
+# xconnect links with TCP ends across restarts.
+#
+# pv-example-tcp-client reaches pv-example-tcp-server on 127.0.0.1:4000 (tcp to
+# tcp), 127.0.0.1:4002 (tcp to unix), /run/pv/services/tcp-api.sock (unix to
+# tcp) and 127.0.0.1:4001 (raw). The server names each of its starts with a new
+# "instance". A restart of one side must not need a restart of the other.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+client=pv-example-tcp-client
+server=pv-example-tcp-server
+SOCK=/run/pv/services/tcp-api.sock
+
+container_pid() {
+	pv_exec lxc-info -P /usr/var/lib/lxc -n "$1" -p 2>/dev/null | awk '{print $2}' | tr -d '\r'
+}
+
+ccurl() {
+	pventer -c "$client" curl -s -m 5 "$@" 2>&1
+}
+
+instance() {
+	ccurl "$@" | grep -o '"instance": "[0-9a-f]*"'
+}
+
+# HTTP status of a request
+status() {
+	ccurl -i "$@" | grep -o '^HTTP/1.1 [0-9]*' | awk '{print $2}'
+}
+
+# The status through each of the rest ends
+statuses() {
+	echo "4000: $(status http://127.0.0.1:4000/)"
+	echo "4002: $(status http://127.0.0.1:4002/)"
+	echo "unix socket: $(status --unix-socket "$SOCK" http://localhost/)"
+}
+
+connect() {
+	pventer -c "$client" /usr/bin/pv-tcp-client connect "$1" | tr -d '\r'
+}
+
+raw() {
+	pventer -c "$client" /usr/bin/pv-tcp-client echo 4001 1 | tr -d '\r'
+}
+
+wait_for_status() {
+	i=0
+	while [ $i -lt 60 ]; do
+		[ "$(status http://127.0.0.1:4000/)" = "$1" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: no status $1 on port 4000" >&2
+	exit 1
+}
+
+wait_for_new_pid() {
+	i=0
+	while [ $i -lt 60 ]; do
+		new_pid=$(container_pid "$1")
+		[ -n "$new_pid" ] && [ "$new_pid" != "$2" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: $1 did not restart" >&2
+	exit 1
+}
+
+wait_for_status 200
+cpid=$(container_pid "$client")
+spid=$(container_pid "$server")
+[ -n "$cpid" ] && [ -n "$spid" ] || { echo "ERROR: containers not running" >&2; exit 1; }
+first=$(instance http://127.0.0.1:4000/)
+
+echo "== before =="
+statuses
+raw
+
+echo "== restart the consumer =="
+pvcontrol containers restart "$client" > /dev/null 2>&1
+wait_for_new_pid "$client" "$cpid"
+cpid=$new_pid
+wait_for_status 200
+statuses
+raw
+echo "server kept its pid: $([ "$(container_pid "$server")" = "$spid" ] && echo yes || echo no)"
+
+echo "== restart the provider =="
+pvcontrol containers restart "$server" > /dev/null 2>&1
+wait_for_new_pid "$server" "$spid"
+spid=$new_pid
+i=0
+while [ $i -lt 60 ]; do
+	second=$(instance http://127.0.0.1:4000/)
+	[ -n "$second" ] && [ "$second" != "$first" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+echo "answers come from the new server: $([ -n "$second" ] && [ "$second" != "$first" ] && echo yes || echo no)"
+statuses
+raw
+echo "client kept its pid: $([ "$(container_pid "$client")" = "$cpid" ] && echo yes || echo no)"
+
+echo "== stop the provider =="
+pvcontrol containers stop "$server" > /dev/null 2>&1
+wait_for_status 503
+statuses
+echo "raw: $(connect 4001)"
+
+echo "== start the provider =="
+pvcontrol containers start "$server" > /dev/null 2>&1
+wait_for_status 200
+statuses
+raw
+echo "client kept its pid: $([ "$(container_pid "$client")" = "$cpid" ] && echo yes || echo no)"
+
+echo "== the listeners were kept across the provider restarts =="
+rev=$(pvcontrol devmeta ls | jq -r '.["pantavisor.revision"]')
+log_root=$(pvcontrol conf ls | jq -r '.[] | select(.key == "PV_LOG_DIR") | .value')
+log="$(mktemp -d)/pantavisor.log"
+pv_fetch_file "${log_root%/}/$rev/pantavisor/pantavisor.log" "$log"
+echo "provider updated on the tcp-api link: $(grep -qF "Provider of link $client/tcp-api changed" "$log" && echo yes || echo no)"
+grep -F "link $client/" "$log" >&2
+# a restart of the consumer does set them up again, so count only the others
+echo "links set up again after a provider restart: $(grep "Re-establishing link $client/" "$log" | grep -cE "consumer pid ([0-9]+)->\1,")"

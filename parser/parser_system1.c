@@ -874,7 +874,8 @@ static service_type_t service_str_to_type(char *str)
 		return SVC_TYPE_REST;
 	if (!strcmp(str, "dbus"))
 		return SVC_TYPE_DBUS;
-	if (!strcmp(str, "unix"))
+	// "raw" says the same: bytes are passed on as they are
+	if (!strcmp(str, "unix") || !strcmp(str, "raw"))
 		return SVC_TYPE_UNIX;
 	if (!strcmp(str, "drm"))
 		return SVC_TYPE_DRM;

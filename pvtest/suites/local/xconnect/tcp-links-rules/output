@@ -1,0 +1,32 @@
+== loopback is the only network, and it is up ==
+pv-example-tcp-client: lo 0x9
+pv-example-tcp-server: lo 0x9
+== a port that is taken ==
+lines 'Failed to add link for tcp-raw (attempt 1): tcp:127.0.0.1:4009 is in use in the consumer': 1
+1 MiB sent, 1048576 bytes back, same sha256: yes
+the link came up after the port was freed: yes
+== bad address forms ==
+lines 'Refusing link pv-example-tcp-client/uds-api (udp:127.0.0.1:4010 -> /run/tcp-server/api.sock): unknown address form': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (tcp:localhost:4011 -> /run/tcp-server/api.sock): not a TCP address': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (tcp:127.0.0.1:4013abc -> /run/tcp-server/api.sock): not a TCP address': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (tcp:127.0.0.1: 4014 -> /run/tcp-server/api.sock): not a TCP address': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (tcp:127.0.0.1:+4015 -> /run/tcp-server/api.sock): not a TCP address': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (tcp:127.0.0.1:4294971296 -> /run/tcp-server/api.sock): not a TCP address': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (tcp:[fe80::1%lo]:4016 -> /run/tcp-server/api.sock): not a TCP address': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (TCP:127.0.0.1:4017 -> /run/tcp-server/api.sock): unknown address form': 1
+lines 'Refusing link pv-example-tcp-client/uds-api (run/relative.sock -> /run/tcp-server/api.sock): unknown address form': 1
+lines 'ignoring class 'app-ui' entry of 'pv-example-tcp-client': target is not /run/pv/services': 1
+listening in the client: 4000 4001 4002 4003 4004 4005 4007 4009
+files with a colon in / of the client: 0
+relative path in the client: 0
+== a removed link closes its listener ==
+4001: refused
+4009: refused
+lines 'Removing link pv-example-tcp-client/tcp-raw (tcp:127.0.0.1:4001)': 1
+client kept its pid: yes
+listening in the client: 4000 4002 4003 4004 4005 4007
+== a stopped consumer ==
+host listens on 4000 while the client runs: no
+host listens on 4000 after the client stopped: no
+unix socket of the client on the host: no
+host listens on 4000 after the client started again: no

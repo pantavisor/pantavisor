@@ -602,6 +602,22 @@ static void pv_setup_lxc_network(struct lxc_container *c, struct pv_platform *p)
 	}
 }
 
+// LXC leaves lo down in an empty network namespace unless told otherwise
+static void pv_setup_lxc_loopback(struct lxc_container *c)
+{
+	char type[32] = { 0 };
+	char flags[32] = { 0 };
+
+	if (c->get_config_item(c, "lxc.net.0.type", type, sizeof(type)) <= 0 ||
+	    strcmp(type, "empty"))
+		return;
+
+	if (c->get_config_item(c, "lxc.net.0.flags", flags, sizeof(flags)) > 0)
+		return;
+
+	c->set_config_item(c, "lxc.net.0.flags", "up");
+}
+
 static void pv_setup_lxc_container(struct lxc_container *c,
 				   struct pv_platform *p, const char *rev)
 {
@@ -817,6 +833,7 @@ static void pv_setup_lxc_container(struct lxc_container *c,
 
 	// Configure IPAM network if platform has pool-based networking
 	pv_setup_lxc_network(c, p);
+	pv_setup_lxc_loopback(c);
 }
 
 static void pv_setup_default_log(struct pv_platform *p, struct lxc_container *c,

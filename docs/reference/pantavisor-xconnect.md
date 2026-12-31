@@ -73,7 +73,7 @@ in `args.json`:
 | `class` | The class to accept |
 | `type` | Optional. Only services of this type are linked |
 | `role` | Optional. The role of the links, `any` if not given |
-| `target` | Optional. Only `/run/pv/services/` is allowed, any other value makes Pantavisor ignore the entry and log a warning |
+| `target` | Optional. Only `/run/pv/services/` is allowed, any other value, a TCP address too, makes Pantavisor ignore the entry and log a warning. The provider of the class may use a [TCP address](#tcp-addresses) |
 
 Each service of the class appears in the consumer at
 `/run/pv/services/<service name>.sock`, here `/run/pv/services/foo-ui.sock`. Two
@@ -162,7 +162,7 @@ other change of its manifests.
 deletes its socket from the consumer. It logs `Removing link <consumer>/<name>`.
 It deletes only the socket file it placed: a file the consumer put at that path
 since then stays. It also stays if the directory holding it is a symbolic link.
-Device nodes of `drm` links stay. This happens on the next reconcile, at most 15
+Device nodes of `drm` links stay. A [TCP listener](#tcp-addresses) is closed. This happens on the next reconcile, at most 15
 seconds later.
 
 #### A path that holds another file
@@ -200,12 +200,152 @@ Containers that consume services define their requirements in `args.json` during
 - **`interface`**: Protocol-specific identifier (e.g., D-Bus interface name).
 - **`target`**: The path where `pv-xconnect` should inject the proxied resource inside the consumer container.
 
+## TCP addresses
+
+Either end of a `rest` or raw (`unix`) link can be a TCP address. It is for
+software that only dials or only listens on TCP, also in a container with no
+network but its own loopback (`PV_LXC_NETWORK_TYPE=empty`, where Pantavisor
+[brings `lo` up](pantavisor-ipam.md#containers-with-an-empty-network)).
+
+There are no new keys. The consumer's `target` or the provider's `socket` starts
+with `tcp:`:
+
+| Value | Meaning |
+|-------|---------|
+| `/run/foo.sock` | A Unix socket path. It starts with `/` |
+| `tcp:127.0.0.1:4000`, `tcp:[::1]:4000` | A TCP address: a numeric IPv4 or bracketed IPv6 address and a port from 1 to 65535 in digits. Host names are not looked up, and scope ids (`%eth0`) are not supported |
+| Anything else, for example `udp:127.0.0.1:53`, `TCP:127.0.0.1:80` or a relative path | Not known. No link, nothing is created in the consumer, and `pv-xconnect` logs `Refusing link` once |
+
+The two ends are independent: each can be a path or a TCP address. The type of
+the link is the provider's: `rest` for HTTP with identity headers, or `raw`
+(another spelling of `unix`, shown as `unix` in the graph) to pass bytes on as
+they are. Other types take no TCP address. A Pantavisor without TCP addresses
+does not know the type `raw`: write `unix` where the revision must work there
+too.
+
+`pv-xconnect` listens in the consumer's network namespace and connects in the
+provider's, so a provider that serves on `127.0.0.1` needs no network.
+
+### Sealed consumer and sealed provider
+
+The provider's software listens on 127.0.0.1:8000. In its `services.json`:
+
+```json
+{
+  "#spec": "service-manifest-xconnect@1",
+  "services": [{"name": "backend-api", "type": "rest", "socket": "tcp:127.0.0.1:8000"}]
+}
+```
+
+The consumer's software dials 127.0.0.1:4000. In its `args.json`:
+
+```json
+{
+  "PV_LXC_NETWORK_TYPE": "empty",
+  "PV_SERVICES_REQUIRED": [{"name": "backend-api", "role": "reader", "target": "tcp:127.0.0.1:4000"}]
+}
+```
+
+The provider sees `X-PV-Client` and `X-PV-Role` on every request. To try it from
+the device:
+
+```sh
+pvcontrol graph ls                                        # shows the tcp: values
+pventer -c <consumer> curl http://127.0.0.1:4000/
+```
+
+### HTTP proxy on a Unix socket, offered as 127.0.0.1:3128
+
+```json
+{"services": [{"name": "egress-proxy", "type": "rest", "socket": "/run/egress/proxy.sock"}]}
+```
+
+```json
+{"PV_SERVICES_OPTIONAL": [{"name": "egress-proxy", "target": "tcp:127.0.0.1:3128"}]}
+```
+
+The consumer sets `HTTPS_PROXY=http://127.0.0.1:3128`. `CONNECT` goes through,
+and the proxy reads the caller from `X-PV-Client` on the `CONNECT` request.
+
+### Raw stream
+
+```json
+{"services": [{"name": "events", "type": "raw", "socket": "tcp:127.0.0.1:8001"}]}
+```
+
+```json
+{"PV_SERVICES_REQUIRED": [{"name": "events", "target": "tcp:127.0.0.1:8001"}]}
+```
+
+A raw link carries no caller identity.
+
+### Reverse proxy with upstreams on its own loopback
+
+A reverse proxy with a real network reaches sealed applications through one link
+each. Each application:
+
+```json
+{"services": [{"name": "foo-ui", "type": "raw", "socket": "tcp:127.0.0.1:8080"}]}
+```
+
+The proxy container's `args.json`, with `http://127.0.0.1:9001` and
+`http://127.0.0.1:9002` as the servers in the proxy's own configuration:
+
+```json
+{"PV_SERVICES_OPTIONAL": [
+  {"name": "foo-ui", "target": "tcp:127.0.0.1:9001"},
+  {"name": "bar-ui", "target": "tcp:127.0.0.1:9002"}
+]}
+```
+
+Use `raw` here. A reverse proxy reuses its upstream connections, and on a `rest`
+link only the first request of a connection can switch protocols, so a
+WebSocket upgrade on a reused connection would be lost.
+
+### Listening address and identity
+
+The consumer chooses its own listening address. On a `rest` link, whoever can
+reach the listener is presented to the provider as the consumer: a listener on a
+pool address or on `0.0.0.0` lends the consumer's identity to every peer on that
+network. `pv-xconnect` logs a line when a `rest` link gets such a target. A
+consumer with host network gets its listener on the host.
+
+A provider chooses its own address too. `pv-xconnect` connects to it from the
+provider's network namespace, so it reaches what the provider could reach itself.
+
+### When something is not there
+
+| Case | What happens |
+|------|--------------|
+| The port is taken, or the address is not one of the consumer's | The link is not set up and is tried again every 5 s: `Failed to add link for backend-api (attempt 1): tcp:127.0.0.1:4000 is in use in the consumer` |
+| The consumer has not started, or has stopped | No listener. It comes, at most 15 s after the start, when the consumer runs |
+| The provider is stopped, restarting or not listening (link by name) | The listener stays. A `rest` link answers `503 Service Unavailable`, a raw link resets the connection |
+| The provider restarted | The listener stays, new connections reach the new process |
+| The provider's TCP address does not answer | The connection is given up after 10 s |
+| A link has 256 connections open | Further ones wait until one ends, and `pv-xconnect` logs `connections open` |
+| The link leaves the revision | The listener is closed. Open connections run to their end |
+
+A raw link passes on the end of each direction, with a TCP address or a Unix
+socket at either end. When one side stops sending, the other one gets everything
+sent before and then sees the end, and can still send its answer. A connection
+where one side has ended and nothing moves for 60 seconds is closed. A `rest`
+link does not pass the end on: end an answer with `Content-Length` or chunked
+encoding.
+
+### A Pantavisor without TCP addresses
+
+It does not refuse the revision. It takes a `tcp:` value for a file path: the
+consumer gets no listener on the port, or the connection is closed at once. List
+a link under `optional` when the consumer can run without it. Software has to
+cope with a refused connection in any case, as this also happens for a few
+seconds after each start of the consumer.
+
 ## Mediation Patterns
 
 | `type` | What is injected | Notes |
 |--------|------------------|-------|
-| `unix` | A proxied Unix domain socket | Supports FD passing (`SCM_RIGHTS`) and shared-memory handles |
-| `rest` | HTTP over a Unix socket | `X-PV-Client` (consumer container) and `X-PV-Role` (requested role) are injected into every request, including each one on a kept-alive connection, replacing any the consumer sent |
+| `unix`, `raw` | A proxied byte stream, a Unix socket or [TCP](#tcp-addresses) at either end | No parsing and no caller identity |
+| `rest` | HTTP over a Unix socket or [TCP](#tcp-addresses) at either end | `X-PV-Client` (consumer container) and `X-PV-Role` (requested role) are injected into every request, including each one on a kept-alive connection, replacing any the consumer sent |
 | `dbus` | A policy-aware system-bus proxy | Role-based identity masquerading, see below |
 | `drm` | A DRM/KMS device node | |
 | `wayland` | A mediated Wayland socket | |

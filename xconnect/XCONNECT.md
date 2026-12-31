@@ -160,6 +160,32 @@ A container requests access to services in its `run.json` manifest. These are re
 - **Render Role**: Inject `/dev/dri/renderDX` for accelerated apps.
 - **Wayland**: Mediates the Wayland protocol for isolated UI rendering.
 
+## TCP Ends
+
+A `target` or `socket` value that starts with `tcp:` is a TCP address
+(`tcp:127.0.0.1:4000`, `tcp:[::1]:4000`), for `rest` and `unix` links. The
+[reference](../docs/reference/pantavisor-xconnect.md#tcp-addresses) has the
+rules and examples.
+
+- A socket stays in the network namespace it was created in. `pv-xconnect`
+  opens its own namespace once at start, enters the other one with `setns()`,
+  calls `socket()` and goes back. Binding, listening and connecting happen after
+  that. If it cannot go back it exits and Pantavisor starts it again.
+- Consumer end: the listener is placed in the consumer's namespace. It is never
+  placed for a process that is gone or a pid of 0, which would mean the host.
+- Provider end: a socket per accepted connection, made in the provider's
+  namespace and connected without blocking.
+- `TCP_NODELAY` is set on both ends, as streamed answers are many small writes.
+- When the provider restarts, a `unix` or `rest` link keeps its listener and
+  only takes the new pid.
+- A raw link writes out what waits when one side ends, then shuts down writing
+  on the other one. The other direction stays open.
+- A link serves 256 connections at a time. At the limit its listener stops
+  accepting, so further ones wait in the kernel, until one ends.
+- Connecting to a TCP provider is given up after 10 s.
+- Reading a side stops while 1 MiB waits for the other one and goes on below
+  256 KiB.
+
 ## Plugin Interface
 
 ### Link Structure
@@ -174,8 +200,8 @@ Each service connection is represented as a link with the following fields:
 | `role` | string | Access role (e.g., "client", "admin") |
 | `socket` | string | Provider's socket/device path |
 | `interface` | string | Consumer's target path for injection |
-| `consumer_pid` | int | PID of consumer container's init process |
-| `provider_pid` | int | PID of provider container's init process |
+| `consumer_pid` | int | PID of consumer container's init process, 0 while it does not run |
+| `provider_pid` | int | PID of provider container's init process, 0 while it does not run (and for the hosted system bus) |
 
 ### Plugin Callbacks
 
@@ -230,9 +256,9 @@ pvcurl --unix-socket /run/pantavisor/pv/pv-ctrl http://localhost/xconnect-graph
 | Field | Description |
 |-------|-------------|
 | `consumer` | The container name requesting the service. |
-| `consumer_pid` | The PID of the consumer container's init process. |
+| `consumer_pid` | The PID of the consumer container's init process, 0 while it does not run. |
 | `provider` | The container name providing the service. |
-| `provider_pid` | The PID of the provider container's init process. |
+| `provider_pid` | The PID of the provider container's init process, 0 while it does not run. |
 | `name` | The service name as defined in `services.json`. |
 | `type` | The connection type (e.g., `unix`, `dbus`, `rest`). |
 | `role` | The role assigned to this link. Defaults to `"any"`. |

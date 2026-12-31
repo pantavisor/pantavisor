@@ -1,0 +1,36 @@
+== CONNECT through a rest link, from a tcp port to a unix socket ==
+HTTP/1.1 200 Connection established
+caller the proxy saw: pv-example-tcp-client
+8 MiB through the tunnel and back, same sha256: yes
+== an HTTP request through that proxy ==
+"via": "tcp", "role": "", "client": "", "request": 1
+== rest, large bodies and a slow reader ==
+downloaded 50331648 bytes, same sha256: yes
+uploaded 50331648 bytes, same sha256: yes
+pv-xconnect grew by less than 16 MiB: yes
+== protocol upgrade through rest ==
+HTTP/1.1 101 Switching Protocols
+caller: pv-example-tcp-client
+echo one
+echo two
+echo three
+== protocol upgrade through raw ==
+HTTP/1.1 101 Switching Protocols
+caller: none
+echo one
+echo two
+echo three
+== a stream of 100 lines through raw ==
+100 lines
+lines arrived as they were sent: yes
+== a stream of 100 lines through rest ==
+100 lines
+lines arrived as they were sent: yes
+== IPv6 loopback, tcp to tcp ==
+"via": "tcp6", "role": "any", "client": "pv-example-tcp-client", "request": 1
+== a provider address that does not answer ==
+reset after about 10 s: yes
+== more connections than a link serves at once ==
+256 of 300 connections served
+answered
+lines about the limit: 1

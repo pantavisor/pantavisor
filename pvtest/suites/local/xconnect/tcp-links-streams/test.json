@@ -1,0 +1,21 @@
+{
+	"#spec": "pv-test@1",
+	"description": "xconnect TCP ends: CONNECT, large bodies, protocol upgrades, long streams and IPv6 pass through links between loopback ports",
+	"setup": {
+		"config": {
+			"env": "PV_CONTROL_REMOTE=0",
+			"usrmeta": ""
+		},
+		"containers": {
+			"tarballs": [
+				"../../common/tarballs/pv-example-tcp-server.pvrexport.tgz",
+				"../../common/tarballs/pv-example-tcp-client.pvrexport.tgz"
+			]
+		},
+		"self-claim": "false",
+		"commit-initial": "false"
+	},
+	"test-script": "resources/test",
+	"skip": "false",
+	"devices": ["appengine"]
+}

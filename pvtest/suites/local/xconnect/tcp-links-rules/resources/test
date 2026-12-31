@@ -1,0 +1,169 @@
+#!/bin/sh
+#
+# xconnect TCP ends: the cases around them.
+#
+# Besides the links of tcp-links, pv-example-tcp-client asks for:
+#   tcp:127.0.0.1:4009   a port its own software holds until /run/release-port
+#   udp:127.0.0.1:4010   an unknown address form
+#   tcp:localhost:4011   a host name, which is not taken as an address
+#   tcp:127.0.0.1:4012   a class entry, which may only use /run/pv/services
+# and for more values that are not addresses: a port that is not plain digits
+# or is too large, a scope id, "TCP:" and a relative path.
+# The second revision removes "tcp-raw" from the server, so the links to it
+# leave the graph while the client keeps running.
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+client=pv-example-tcp-client
+server=pv-example-tcp-server
+
+container_pid() {
+	pv_exec lxc-info -P /usr/var/lib/lxc -n "$1" -p 2>/dev/null | awk '{print $2}' | tr -d '\r'
+}
+
+ccurl() {
+	pventer -c "$client" curl -s -m 5 "$@" 2>&1
+}
+
+connect() {
+	pventer -c "$client" /usr/bin/pv-tcp-client connect "$1" | tr -d '\r'
+}
+
+wait_for_answer() {
+	i=0
+	while [ $i -lt 60 ]; do
+		ccurl "http://127.0.0.1:$1/" | grep -q '"via"' && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: no answer on port $1" >&2
+	exit 1
+}
+
+# Listening TCP ports in the /proc/net/tcp read from stdin
+listening() {
+	ports=""
+	for hex in $(awk '$4 == "0A" { split($2, a, ":"); print a[2] }'); do
+		ports="$ports $(printf '%d' "0x$hex")"
+	done
+	echo $ports | tr ' ' '\n' | sort -n | tr '\n' ' ' | sed 's/ $//'
+}
+
+client_ports() {
+	pventer -c "$client" cat /proc/net/tcp | tr -d '\r' | listening
+}
+
+# Is there a socket of the client's links in the host filesystem
+host_socket() {
+	pv_exec sh -c 'test -e /run/pv/services/tcp-api.sock && echo yes || echo no' | tr -d '\r'
+}
+
+# Is port $1 listened on in the host network namespace
+host_listens() {
+	pv_exec cat /proc/net/tcp | listening | grep -qw "$1" && echo yes || echo no
+}
+
+log_root=$(pvcontrol conf ls | jq -r '.[] | select(.key == "PV_LOG_DIR") | .value')
+logs="$(mktemp -d)"
+
+fetch_log() {
+	rev=$(pvcontrol devmeta ls | jq -r '.["pantavisor.revision"]')
+	pv_fetch_file "${log_root%/}/$rev/pantavisor/pantavisor.log" "$logs/log"
+}
+
+# How many lines of the log of the running revision hold $1
+logged() {
+	fetch_log
+	echo "lines '$1': $(grep -cF "$1" "$logs/log")"
+}
+
+wait_for_log() {
+	i=0
+	while [ $i -lt 60 ]; do
+		fetch_log
+		grep -qF "$1" "$logs/log" && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: '$1' was not logged" >&2
+	exit 1
+}
+
+checkout="$(mktemp -d)/checkout"
+pvr_clone_local_or_die "$checkout"
+cd "$checkout"
+
+wait_for_answer 4000
+wait_for_answer 4002
+wait_for_log "4009 is in use"
+
+echo "== loopback is the only network, and it is up =="
+for c in "$client" "$server"; do
+	echo "$c: $(pventer -c "$c" ls /sys/class/net | tr -d '\r') $(pventer -c "$c" cat /sys/class/net/lo/flags | tr -d '\r')"
+done
+
+echo "== a port that is taken =="
+logged "Failed to add link for tcp-raw (attempt 1): tcp:127.0.0.1:4009 is in use in the consumer"
+pventer -c "$client" touch /run/release-port
+# until then the connection reaches the port holder, which never answers
+i=0
+while [ $i -lt 30 ]; do
+	[ "$(connect 4009)" = "answered" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+pventer -c "$client" /usr/bin/pv-tcp-client echo 4009 1 | tr -d '\r'
+echo "the link came up after the port was freed: $([ $i -lt 30 ] && echo yes || echo no)"
+
+echo "== bad address forms =="
+logged "Refusing link $client/uds-api (udp:127.0.0.1:4010 -> /run/tcp-server/api.sock): unknown address form"
+logged "Refusing link $client/uds-api (tcp:localhost:4011 -> /run/tcp-server/api.sock): not a TCP address"
+refused() {
+	logged "Refusing link $client/uds-api ($1 -> /run/tcp-server/api.sock): $2"
+}
+refused "tcp:127.0.0.1:4013abc" "not a TCP address"
+refused "tcp:127.0.0.1: 4014" "not a TCP address"
+refused "tcp:127.0.0.1:+4015" "not a TCP address"
+refused "tcp:127.0.0.1:4294971296" "not a TCP address"
+refused "tcp:[fe80::1%lo]:4016" "not a TCP address"
+refused "TCP:127.0.0.1:4017" "unknown address form"
+refused "run/relative.sock" "unknown address form"
+logged "ignoring class 'app-ui' entry of '$client': target is not /run/pv/services"
+echo "listening in the client: $(client_ports)"
+echo "files with a colon in / of the client: $(pventer -c "$client" ls / | grep -c :)"
+echo "relative path in the client: $(pventer -c "$client" ls /run | grep -c relative)"
+
+echo "== a removed link closes its listener =="
+cpid=$(container_pid "$client")
+jq -M '.services |= map(select(.name != "tcp-raw"))' "$server/services.json" > services.json.new \
+	|| { echo "ERROR: could not edit services.json" >&2; exit 1; }
+mv services.json.new "$server/services.json"
+pvr add . > /dev/null 2>&1
+pvr commit -m tcp-no-raw > /dev/null 2>&1
+pvr post --rev locals/tcp-no-raw > /dev/null 2>&1
+wait_for_revision_state locals/tcp-no-raw UPDATED > /dev/null 2>&1 \
+	|| { echo "ERROR: timeout waiting for locals/tcp-no-raw to reach UPDATED" >&2; exit 1; }
+i=0
+while [ $i -lt 60 ]; do
+	[ "$(connect 4001)" = "refused" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+echo "4001: $(connect 4001)"
+echo "4009: $(connect 4009)"
+logged "Removing link $client/tcp-raw (tcp:127.0.0.1:4001)"
+wait_for_answer 4000
+echo "client kept its pid: $([ "$(container_pid "$client")" = "$cpid" ] && echo yes || echo no)"
+echo "listening in the client: $(client_ports)"
+
+echo "== a stopped consumer =="
+echo "host listens on 4000 while the client runs: $(host_listens 4000)"
+pvcontrol containers stop "$client" > /dev/null 2>&1
+wait_for_log "Closing link $client/tcp-api: the consumer stopped"
+# two more reads of the graph, which still lists the links
+sleep 35
+echo "host listens on 4000 after the client stopped: $(host_listens 4000)"
+echo "unix socket of the client on the host: $(host_socket)"
+pvcontrol containers start "$client" > /dev/null 2>&1
+wait_for_answer 4000
+echo "host listens on 4000 after the client started again: $(host_listens 4000)"

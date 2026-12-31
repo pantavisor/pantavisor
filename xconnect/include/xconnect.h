@@ -28,6 +28,7 @@
 #include <event2/listener.h>
 #include <stdbool.h>
 #include <sys/queue.h>
+#include <sys/socket.h>
 
 // We use the same list implementation as pantavisor if available
 #include "../../utils/list.h"
@@ -44,11 +45,23 @@ struct pvx_link {
 	char *provider_socket;
 	char *consumer_socket; // Virtual socket path
 	int uid; // hosted-bus role uid for SASL masquerade, -1 if not set
+	// set when the consumer socket is a TCP address, length 0 for a path
+	struct sockaddr_storage consumer_addr;
+	socklen_t consumer_addr_len;
+	// the same for the provider socket
+	struct sockaddr_storage provider_addr;
+	socklen_t provider_addr_len;
+	// tells the provider apart from a later process with the same pid
+	unsigned long long provider_start;
+	bool refused; // cannot be set up as written
+	bool default_path; // consumer_socket was not given as a target
 
 	struct pvx_plugin *plugin;
 	struct evconnlistener *listener;
+	struct pvx_gate *gate; // owned by proxy_common.c
 	void *plugin_data;
 	bool established; // Track if link setup completed
+	unsigned fails; // attempts that failed in a row
 	bool seen; // still in the graph on the current reconcile
 	// tells the consumer apart from a later process with the same pid
 	unsigned long long consumer_start;
@@ -83,8 +96,19 @@ struct event_base *pvx_get_base(void);
 void pvx_reconcile_kick(void);
 // the consumer path holds a file that is not a socket
 #define PVX_ERR_NOT_SOCKET (-2)
+// the TCP address is taken or not there in the consumer, errno says which
+#define PVX_ERR_ADDR (-3)
+// Opens what the helpers need once, before the first link
+int pvx_helper_init(void);
 // Returns the listening fd, -1 or PVX_ERR_NOT_SOCKET
 int pvx_helper_inject_unix_socket(struct pvx_link *link);
+// Returns the listening fd, -1 or PVX_ERR_ADDR
+int pvx_helper_inject_tcp_socket(struct pvx_link *link);
+// Reads a "tcp:ADDRESS:PORT" value, 0 on success
+int pvx_helper_parse_tcp(const char *value, struct sockaddr_storage *addr,
+			 socklen_t *len);
+// A TCP socket in the network namespace of the process, -1 on failure
+int pvx_helper_netns_socket(int pid, unsigned long long start, int family);
 unsigned long long pvx_helper_pid_start(int pid);
 void pvx_helper_remove_unix_socket(const struct pvx_link *link);
 int pvx_helper_inject_devnode(const char *target_path, int consumer_pid,

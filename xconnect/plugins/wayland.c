@@ -42,7 +42,8 @@ static void wayland_on_accept(struct evconnlistener *listener,
 	(void)address;
 	(void)socklen;
 
-	if (!link->name || !link->provider_socket) {
+	// pid 0: the provider does not run, its path must not be tried here
+	if (!link->name || !link->provider_socket || link->provider_pid <= 0) {
 		close(fd);
 		return;
 	}
@@ -51,15 +52,8 @@ static void wayland_on_accept(struct evconnlistener *listener,
 		 MODULE_NAME, link->name, link->consumer_pid);
 
 	// Build provider socket path - use /proc/pid/root/ to access container namespace
-	if (link->provider_pid > 0) {
-		snprintf(provider_path, sizeof(provider_path),
-			 "/proc/%d/root%s", link->provider_pid,
-			 link->provider_socket);
-	} else {
-		strncpy(provider_path, link->provider_socket,
-			sizeof(provider_path) - 1);
-		provider_path[sizeof(provider_path) - 1] = '\0';
-	}
+	snprintf(provider_path, sizeof(provider_path), "/proc/%d/root%s",
+		 link->provider_pid, link->provider_socket);
 
 	struct pvx_proxy *p = calloc(1, sizeof(*p));
 	if (!p) {
@@ -68,6 +62,7 @@ static void wayland_on_accept(struct evconnlistener *listener,
 		close(fd);
 		return;
 	}
+	pvx_proxy_count(p, link);
 
 	// DEFER_CALLBACKS keeps bufferevent_socket_connect() from invoking our
 	// event callback re-entrantly on an immediate connect failure (which
@@ -107,26 +102,9 @@ static int wayland_on_link_added(struct pvx_link *link)
 	struct event_base *base = pvx_get_base();
 	int fd;
 
-	if (link->consumer_pid > 0) {
-		xc_debug("%s: Injecting Wayland socket %s into pid %d\n",
-			 MODULE_NAME, link->consumer_socket,
-			 link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link);
-	} else {
-		// Host-side listener
-		xc_debug("%s: Creating host-side Wayland socket %s\n",
-			 MODULE_NAME, link->consumer_socket);
-		fd = socket(AF_UNIX, SOCK_STREAM, 0);
-		struct sockaddr_un sun;
-		memset(&sun, 0, sizeof(sun));
-		sun.sun_family = AF_UNIX;
-		strncpy(sun.sun_path, link->consumer_socket,
-			sizeof(sun.sun_path) - 1);
-		unlink(link->consumer_socket);
-		bind(fd, (struct sockaddr *)&sun, sizeof(sun));
-		listen(fd, 10);
-		evutil_make_socket_nonblocking(fd);
-	}
+	xc_debug("%s: Injecting Wayland socket %s into pid %d\n", MODULE_NAME,
+		 link->consumer_socket, link->consumer_pid);
+	fd = pvx_helper_inject_unix_socket(link);
 
 	if (fd < 0) {
 		// main.c reports this one, at a limited rate
@@ -149,7 +127,7 @@ static int wayland_on_link_added(struct pvx_link *link)
 	}
 
 	// Survive fd exhaustion instead of busy-looping on accept().
-	pvx_listener_set_emfile_backoff(link->listener);
+	pvx_listener_guard(link);
 
 	return 0;
 }

@@ -1,0 +1,32 @@
+== before ==
+4000: 200
+4002: 200
+unix socket: 200
+1 MiB sent, 1048576 bytes back, same sha256: yes
+== restart the consumer ==
+4000: 200
+4002: 200
+unix socket: 200
+1 MiB sent, 1048576 bytes back, same sha256: yes
+server kept its pid: yes
+== restart the provider ==
+answers come from the new server: yes
+4000: 200
+4002: 200
+unix socket: 200
+1 MiB sent, 1048576 bytes back, same sha256: yes
+client kept its pid: yes
+== stop the provider ==
+4000: 503
+4002: 503
+unix socket: 503
+raw: reset
+== start the provider ==
+4000: 200
+4002: 200
+unix socket: 200
+1 MiB sent, 1048576 bytes back, same sha256: yes
+client kept its pid: yes
+== the listeners were kept across the provider restarts ==
+provider updated on the tcp-api link: yes
+links set up again after a provider restart: 0

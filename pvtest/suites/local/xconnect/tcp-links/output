@@ -1,0 +1,48 @@
+== tcp to tcp ==
+"via": "tcp", "role": "tcp-client", "client": "pv-example-tcp-client", "request": 1
+== tcp to unix ==
+"via": "unix", "role": "any", "client": "pv-example-tcp-client", "request": 1
+== unix to tcp ==
+"via": "tcp", "role": "any", "client": "pv-example-tcp-client", "request": 1
+== a forged X-PV-Client and X-PV-Role are replaced ==
+"via": "tcp", "role": "tcp-client", "client": "pv-example-tcp-client", "request": 1
+== two requests on one connection, the second forged ==
+"via": "tcp", "role": "tcp-client", "client": "pv-example-tcp-client", "request": 1
+"via": "tcp", "role": "tcp-client", "client": "pv-example-tcp-client", "request": 2
+== raw ==
+8 MiB sent, 8388608 bytes back, same sha256: yes
+== raw, more than pv-xconnect may hold ==
+48 MiB sent, 50331648 bytes back, same sha256: yes
+pv-xconnect grew by less than 16 MiB: yes
+== raw, the server closes to end its answer ==
+body: the whole answer
+end seen within 5 s: yes
+== raw, the client stops sending and reads the answer, tcp to tcp ==
+answer after the end of 8 MiB is right: yes
+end seen within 20 s: yes
+8 MiB sent, 8388608 bytes back, same sha256: yes
+end seen within 20 s: yes
+== raw, the client stops sending and reads the answer, unix to tcp ==
+answer after the end of 8 MiB is right: yes
+end seen within 20 s: yes
+== links of the client ==
+{"name":"tcp-api","type":"rest","role":"any","target":"/run/pv/services/tcp-api.sock","socket":"tcp:127.0.0.1:8080"}
+{"name":"tcp-digest","type":"unix","role":"any","target":"/run/pv/services/tcp-digest.sock","socket":"tcp:127.0.0.1:8082"}
+{"name":"uds-api","type":"rest","role":"any","target":"TCP:127.0.0.1:4017","socket":"/run/tcp-server/api.sock"}
+{"name":"uds-api","type":"rest","role":"any","target":"run/relative.sock","socket":"/run/tcp-server/api.sock"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:127.0.0.1: 4014","socket":"/run/tcp-server/api.sock"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:127.0.0.1:+4015","socket":"/run/tcp-server/api.sock"}
+{"name":"tcp-api","type":"rest","role":"tcp-client","target":"tcp:127.0.0.1:4000","socket":"tcp:127.0.0.1:8080"}
+{"name":"tcp-raw","type":"unix","role":"any","target":"tcp:127.0.0.1:4001","socket":"tcp:127.0.0.1:8081"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:127.0.0.1:4002","socket":"/run/tcp-server/api.sock"}
+{"name":"egress-proxy","type":"rest","role":"any","target":"tcp:127.0.0.1:4003","socket":"/run/tcp-server/proxy.sock"}
+{"name":"tcp-stream","type":"unix","role":"any","target":"tcp:127.0.0.1:4004","socket":"tcp:127.0.0.1:8080"}
+{"name":"tcp-digest","type":"unix","role":"any","target":"tcp:127.0.0.1:4005","socket":"tcp:127.0.0.1:8082"}
+{"name":"tcp-stuck","type":"unix","role":"any","target":"tcp:127.0.0.1:4007","socket":"tcp:127.0.0.1:8084"}
+{"name":"tcp-raw","type":"unix","role":"any","target":"tcp:127.0.0.1:4009","socket":"tcp:127.0.0.1:8081"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:127.0.0.1:4013abc","socket":"/run/tcp-server/api.sock"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:127.0.0.1:4294971296","socket":"/run/tcp-server/api.sock"}
+{"name":"tcp6-api","type":"rest","role":"any","target":"tcp:[::1]:4006","socket":"tcp:[::1]:8083"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:[fe80::1%lo]:4016","socket":"/run/tcp-server/api.sock"}
+{"name":"uds-api","type":"rest","role":"any","target":"tcp:localhost:4011","socket":"/run/tcp-server/api.sock"}
+{"name":"uds-api","type":"rest","role":"any","target":"udp:127.0.0.1:4010","socket":"/run/tcp-server/api.sock"}

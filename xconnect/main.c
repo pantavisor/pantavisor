@@ -7,6 +7,9 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/resource.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <event2/event.h>
 #include <event2/bufferevent.h>
 #include <event2/buffer.h>
@@ -17,6 +20,7 @@
 
 #include "include/xconnect.h"
 #include "include/pvx_names.h"
+#include "plugins/proxy_common.h"
 
 #define PV_CTRL_SOCKET "/run/pantavisor/pv/pv-ctrl"
 // Reconcile interval backs off from MIN to MAX while the graph is steady
@@ -36,8 +40,6 @@ static int g_interval = RECONCILE_MIN_SEC;
 static bool g_unsettled; // a link was added/retried/failed this tick
 static bool g_kicked; // reconcile requested by a plugin or signal
 static char *g_last_graph;
-static char g_last_fail[256];
-static unsigned g_fail_repeat;
 static struct bufferevent *g_ctrl_bev; // the graph fetch in progress
 static char g_fetch_failure[128]; // last one logged, empty after success
 
@@ -88,11 +90,9 @@ static struct pvx_link *find_link(const char *consumer, const char *name,
 	return NULL;
 }
 
-static void pvx_link_free(struct pvx_link *link)
+// Closes what a link holds, the entry itself stays
+static void pvx_link_close(struct pvx_link *link)
 {
-	if (!link)
-		return;
-
 	// Let the plugin release any per-link resources before we drop the
 	// listener that owns the (possibly injected) listening socket.
 	if (link->plugin && link->plugin->on_link_removed)
@@ -102,10 +102,16 @@ static void pvx_link_free(struct pvx_link *link)
 	// socket and prevents a listener/fd leak when a link is replaced (e.g.
 	// on container restart) or retried.
 	if (link->listener) {
-		evconnlistener_free(link->listener);
-		link->listener = NULL;
+		pvx_listener_close(link);
 	}
+}
 
+static void pvx_link_free(struct pvx_link *link)
+{
+	if (!link)
+		return;
+
+	pvx_link_close(link);
 	free(link->name);
 	free(link->consumer);
 	free(link->role);
@@ -133,6 +139,47 @@ static bool class_link_allowed(const char *json, jsmntok_t *itok, int obj_tokc,
 
 	snprintf(path, sizeof(path), PVX_SERVICES_DIR "/%s.sock", link->name);
 	return !strcmp(path, link->consumer_socket);
+}
+
+// Why the link cannot be set up as written, NULL if it can
+static const char *link_refusal(struct pvx_link *link)
+{
+	enum pvx_addr_form consumer =
+		link->default_path ? PVX_ADDR_PATH :
+				     pvx_addr_form(link->consumer_socket);
+	enum pvx_addr_form provider = pvx_addr_form(link->provider_socket);
+
+	if (consumer == PVX_ADDR_UNKNOWN || provider == PVX_ADDR_UNKNOWN)
+		return "unknown address form";
+	if (consumer != PVX_ADDR_TCP && provider != PVX_ADDR_TCP)
+		return NULL;
+	if (strcmp(link->plugin->type, "unix") &&
+	    strcmp(link->plugin->type, "rest"))
+		return "this type takes no TCP address";
+	if (consumer == PVX_ADDR_TCP &&
+	    pvx_helper_parse_tcp(link->consumer_socket, &link->consumer_addr,
+				 &link->consumer_addr_len))
+		return "not a TCP address";
+	if (provider == PVX_ADDR_TCP &&
+	    pvx_helper_parse_tcp(link->provider_socket, &link->provider_addr,
+				 &link->provider_addr_len))
+		return "not a TCP address";
+	return NULL;
+}
+
+static bool is_loopback(const struct sockaddr_storage *addr)
+{
+	if (addr->ss_family == AF_INET6)
+		return IN6_IS_ADDR_LOOPBACK(
+			&((const struct sockaddr_in6 *)addr)->sin6_addr);
+	return (ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr) >>
+		24) == IN_LOOPBACKNET;
+}
+
+// A consumer that stopped keeps its pid in the graph
+static bool process_gone(int pid, unsigned long long start)
+{
+	return pid > 0 && pvx_helper_pid_start(pid) != start;
 }
 
 static int parse_pid_field(const char *json, const char *key, jsmntok_t *tokv,
@@ -197,9 +244,11 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 	if (target && target[0]) {
 		link->consumer_socket = strdup(target);
 	} else if (link->interface && link->interface[0]) {
+		link->default_path = true;
 		link->consumer_socket = strdup(link->interface);
 	} else {
 		char path[PATH_MAX];
+		link->default_path = true;
 		snprintf(path, sizeof(path), "/tmp/pvx_%s_%s.sock",
 			 link->consumer, link->name);
 		link->consumer_socket = strdup(path);
@@ -208,6 +257,38 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 
 	link->plugin = plugin;
 	return link;
+}
+
+static void swap_string(char **a, char **b)
+{
+	char *tmp = *a;
+
+	*a = *b;
+	*b = tmp;
+}
+
+// The listener of a unix or rest link does not depend on the provider
+static bool keeps_listener(const struct pvx_link *link)
+{
+	return !strcmp(link->plugin->type, "unix") ||
+	       !strcmp(link->plugin->type, "rest");
+}
+
+static bool update_provider(struct pvx_link *link, struct pvx_link *now)
+{
+	if (link->plugin != now->plugin || !keeps_listener(link))
+		return false;
+
+	printf("Provider of link %s/%s changed (pid %d->%d)\n", link->consumer,
+	       link->name, link->provider_pid, now->provider_pid);
+	link->provider_pid = now->provider_pid;
+	link->provider_start = pvx_helper_pid_start(now->provider_pid);
+	// its new services.json may name another socket
+	swap_string(&link->provider_socket, &now->provider_socket);
+	swap_string(&link->role, &now->role);
+	link->provider_addr = now->provider_addr;
+	link->provider_addr_len = now->provider_addr_len;
+	return true;
 }
 
 static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
@@ -240,6 +321,58 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	struct pvx_link *existing =
 		find_link(link->consumer, link->name, link->consumer_socket);
 
+	const char *refusal = link_refusal(link);
+	if (refusal) {
+		if (existing && existing->refused &&
+		    !strcmp(existing->provider_socket, link->provider_socket)) {
+			existing->seen = true;
+			pvx_link_free(link);
+			return;
+		}
+		if (existing) {
+			if (existing->listener)
+				pvx_helper_remove_unix_socket(existing);
+			dl_list_del(&existing->list);
+			pvx_link_free(existing);
+		}
+		fprintf(stderr, "Refusing link %s/%s (%s -> %s): %s\n",
+			link->consumer, link->name, link->consumer_socket,
+			link->provider_socket, refusal);
+		// listed so that it is reported once
+		link->refused = true;
+		link->seen = true;
+		dl_list_init(&link->list);
+		dl_list_add_tail(&g_links, &link->list);
+		return;
+	}
+
+	// an open listener would keep a stopped consumer's namespace alive.
+	// Pid 0 says it stopped, also while the old process is still there
+	if (existing && existing->established &&
+	    (!link->consumer_pid ||
+	     (link->consumer_pid == existing->consumer_pid &&
+	      process_gone(existing->consumer_pid, existing->consumer_start)))) {
+		printf("Closing link %s/%s: the consumer stopped\n",
+		       link->consumer, link->name);
+		dl_list_del(&existing->list);
+		pvx_link_free(existing);
+		existing = NULL;
+		g_unsettled = true;
+	}
+
+	// a consumer that does not run has no place for the link
+	if (!(existing && existing->established) &&
+	    !(link->consumer_pid && pvx_helper_pid_start(link->consumer_pid))) {
+		xc_debug("Waiting for consumer %s of %s\n", link->consumer,
+			 link->name);
+		if (existing) {
+			dl_list_del(&existing->list);
+			pvx_link_free(existing);
+		}
+		pvx_link_free(link);
+		return;
+	}
+
 	if (existing && existing->established) {
 		// The key survives a container restart, but a restarted peer's pid
 		// changes: the old proxy would keep connecting to the dead provider
@@ -251,15 +384,24 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		bool cpid_changed =
 			link->consumer_pid &&
 			link->consumer_pid != existing->consumer_pid;
+		// a listener that stays also notes that its provider stopped
 		bool ppid_changed =
-			link->provider_pid &&
+			(link->provider_pid || keeps_listener(existing)) &&
 			link->provider_pid != existing->provider_pid;
 		if (!cpid_changed && !ppid_changed) {
+			// the link stays, but must forget a provider that stopped
+			if (!link->provider_pid)
+				existing->provider_pid = 0;
 			existing->seen = true;
 			pvx_link_free(link);
 			return;
 		}
 		g_unsettled = true;
+		if (!cpid_changed && update_provider(existing, link)) {
+			existing->seen = true;
+			pvx_link_free(link);
+			return;
+		}
 		printf("Re-establishing link %s/%s (target %s) after restart (consumer pid %d->%d, provider pid %d->%d)\n",
 		       link->consumer, link->name, link->consumer_socket,
 		       existing->consumer_pid, link->consumer_pid,
@@ -269,6 +411,9 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	} else if (existing) {
 		g_unsettled = true;
 		xc_debug("Retrying link: %s/%s\n", link->consumer, link->name);
+		// a new consumer process is reported from the start again
+		if (link->consumer_pid == existing->consumer_pid)
+			link->fails = existing->fails;
 		dl_list_del(&existing->list);
 		pvx_link_free(existing);
 	}
@@ -276,13 +421,8 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	dl_list_init(&link->list);
 	dl_list_add_tail(&g_links, &link->list);
 
-	char key[sizeof(g_last_fail)];
-	snprintf(key, sizeof(key), "%s/%s/%s", link->consumer, link->name,
-		 link->consumer_socket);
-	bool is_retry = !strcmp(key, g_last_fail);
-
-	if (is_retry)
-		xc_debug("Adding link: %s\n", key);
+	if (link->fails)
+		xc_debug("Adding link: %s/%s\n", link->consumer, link->name);
 	else
 		printf("Adding link: %s (pid=%d, %s) -> %s (inject to: %s)\n",
 		       link->consumer ? link->consumer : "unknown",
@@ -290,18 +430,23 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		       link->consumer_socket);
 
 	// a different start time afterwards means the pid was reused meanwhile
-	unsigned long long start =
-		link->consumer_pid > 0 ?
-			pvx_helper_pid_start(link->consumer_pid) :
-			0;
+	unsigned long long start = pvx_helper_pid_start(link->consumer_pid);
+	link->consumer_start = start;
+	link->provider_start = pvx_helper_pid_start(link->provider_pid);
 	int rc = plugin->on_link_added(link);
+	int err = errno;
 	const char *reason = "";
+	char addr_reason[128];
 
 	if (rc == PVX_ERR_NOT_SOCKET) {
 		reason = ": the path exists and is not a socket";
-	} else if (!rc && link->consumer_pid > 0 &&
-		   (!start ||
-		    pvx_helper_pid_start(link->consumer_pid) != start)) {
+	} else if (rc == PVX_ERR_ADDR) {
+		snprintf(addr_reason, sizeof(addr_reason),
+			 ": %s is %s in the consumer", link->consumer_socket,
+			 err == EADDRINUSE ? "in use" : "not available");
+		reason = addr_reason;
+	} else if (!rc && (!start ||
+			   pvx_helper_pid_start(link->consumer_pid) != start)) {
 		reason = ": the consumer process changed";
 		rc = -1;
 	}
@@ -309,23 +454,25 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 	if (rc < 0) {
 		g_unsettled = true;
 		// Log the first failure of a link, then only every Nth retry
-		if (!is_retry)
-			g_fail_repeat = 0;
-		if (g_fail_repeat++ % LINK_FAIL_LOG_EVERY == 0)
+		if (link->fails++ % LINK_FAIL_LOG_EVERY == 0)
 			fprintf(stderr,
 				"Failed to add link for %s (attempt %u)%s\n",
-				link->name, g_fail_repeat, reason);
-		snprintf(g_last_fail, sizeof(g_last_fail), "%s", key);
-		dl_list_del(&link->list);
-		pvx_link_free(link);
+				link->name, link->fails, reason);
+		// kept in the list, without a listener, for the next retry
+		pvx_link_close(link);
+		link->seen = true;
 	} else {
 		g_unsettled = true;
-		if (is_retry)
-			g_last_fail[0] = '\0';
+		link->fails = 0;
 		link->established = true;
 		link->seen = true;
-		link->consumer_start = start;
 		printf("Link established: %s/%s\n", link->consumer, link->name);
+		if (link->consumer_addr_len &&
+		    !strcmp(link->plugin->type, "rest") &&
+		    !is_loopback(&link->consumer_addr))
+			printf("Link %s/%s: whoever can reach %s is presented as %s\n",
+			       link->consumer, link->name,
+			       link->consumer_socket, link->consumer);
 	}
 }
 
@@ -346,7 +493,8 @@ static bool path_in_use(const struct pvx_link *gone)
 	struct pvx_link *link;
 	dl_list_for_each(link, &g_links, struct pvx_link, list)
 	{
-		if (link->seen && !strcmp(link->consumer, gone->consumer) &&
+		if (link->listener && link->seen &&
+		    !strcmp(link->consumer, gone->consumer) &&
 		    same_path(link->consumer_socket, gone->consumer_socket))
 			return true;
 	}
@@ -363,8 +511,9 @@ static void remove_stale_links(void)
 			continue;
 
 		g_unsettled = true;
-		printf("Removing link %s/%s (%s)\n", link->consumer, link->name,
-		       link->consumer_socket);
+		if (link->established)
+			printf("Removing link %s/%s (%s)\n", link->consumer,
+			       link->name, link->consumer_socket);
 		dl_list_del(&link->list);
 		// only links with a listener put a socket in the consumer
 		if (link->listener && !path_in_use(link))
@@ -592,6 +741,18 @@ static void usr2_cb(evutil_socket_t fd, short event, void *arg)
 	printf("Debug logging %s\n", pvx_debug ? "enabled" : "disabled");
 }
 
+// A session takes two descriptors, the usual soft limit is 1024
+static void raise_fd_limit(void)
+{
+	struct rlimit limit;
+
+	if (getrlimit(RLIMIT_NOFILE, &limit))
+		return;
+	limit.rlim_cur = limit.rlim_max;
+	if (setrlimit(RLIMIT_NOFILE, &limit))
+		perror("setrlimit");
+}
+
 int main(int argc, char **argv)
 {
 	struct event *signal_event;
@@ -612,6 +773,10 @@ int main(int argc, char **argv)
 	}
 
 	dl_list_init(&g_links);
+
+	if (pvx_helper_init())
+		return 1;
+	raise_fd_limit();
 
 	signal_event = evsignal_new(g_base, SIGINT, signal_cb, (void *)g_base);
 	if (!signal_event || event_add(signal_event, NULL) < 0) {

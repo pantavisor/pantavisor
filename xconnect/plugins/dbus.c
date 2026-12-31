@@ -216,7 +216,10 @@ static void dbus_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 	(void)address;
 	(void)socklen;
 
-	if (!link->name || !link->provider_socket) {
+	// pid 0 is the hosted system bus, which has a role uid. For any other
+	// link it says that the provider does not run
+	if (!link->name || !link->provider_socket ||
+	    (link->provider_pid <= 0 && link->uid < 0)) {
 		close(fd);
 		return;
 	}
@@ -242,6 +245,7 @@ static void dbus_on_accept(struct evconnlistener *listener, evutil_socket_t fd,
 	sess->link = link;
 	sess->proxy.on_free = dbus_session_on_free;
 	dl_list_add_tail(&g_sessions, &sess->list);
+	pvx_proxy_count(&sess->proxy, link);
 
 	// DEFER_CALLBACKS keeps bufferevent_socket_connect() from invoking our
 	// event callback re-entrantly on an immediate connect failure (which
@@ -313,26 +317,9 @@ static int dbus_on_link_added(struct pvx_link *link)
 		return -1;
 	}
 
-	if (link->consumer_pid > 0) {
-		xc_debug("%s: Injecting socket %s into pid %d\n", MODULE_NAME,
-			 link->consumer_socket, link->consumer_pid);
-		fd = pvx_helper_inject_unix_socket(link);
-	} else {
-		fd = socket(AF_UNIX, SOCK_STREAM, 0);
-		struct sockaddr_un sun;
-		memset(&sun, 0, sizeof(sun));
-		sun.sun_family = AF_UNIX;
-		strncpy(sun.sun_path, link->consumer_socket,
-			sizeof(sun.sun_path) - 1);
-		unlink(link->consumer_socket);
-		bind(fd, (struct sockaddr *)&sun, sizeof(sun));
-		listen(fd, 10);
-		// World-connectable like a real system bus socket; the role
-		// masquerade + bus policy enforce access, not the socket mode.
-		if (chmod(link->consumer_socket, 0666) < 0)
-			perror("chmod socket");
-		evutil_make_socket_nonblocking(fd);
-	}
+	xc_debug("%s: Injecting socket %s into pid %d\n", MODULE_NAME,
+		 link->consumer_socket, link->consumer_pid);
+	fd = pvx_helper_inject_unix_socket(link);
 
 	if (fd < 0)
 		return fd;
@@ -348,7 +335,7 @@ static int dbus_on_link_added(struct pvx_link *link)
 	}
 
 	// Survive fd exhaustion instead of busy-looping on accept().
-	pvx_listener_set_emfile_backoff(link->listener);
+	pvx_listener_guard(link);
 
 	return 0;
 }

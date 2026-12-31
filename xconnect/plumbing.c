@@ -31,11 +31,59 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <linux/limits.h>
 #include <libgen.h>
 #include <stddef.h>
 
+#include <event2/util.h>
+
 #include "include/xconnect.h"
+#include "include/pvx_names.h"
+
+#define PVX_TCP_BACKLOG 128
+
+// kept open so that going back cannot fail for lack of a descriptor
+static int g_host_netns = -1;
+
+int pvx_helper_init(void)
+{
+	g_host_netns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	if (g_host_netns < 0) {
+		perror("open host net namespace");
+		return -1;
+	}
+	return 0;
+}
+
+int pvx_helper_parse_tcp(const char *value, struct sockaddr_storage *addr,
+			 socklen_t *len)
+{
+	const char *text = value + strlen(PVX_TCP_PREFIX);
+	const char *colon = strrchr(text, ':');
+	int size = sizeof(*addr);
+
+	// libevent takes "4000abc" for a port and looks up a scope name here
+	if (strchr(text, '%') || !colon || !colon[1] ||
+	    colon[1 + strspn(colon + 1, "0123456789")] ||
+	    strtoul(colon + 1, NULL, 10) > 65535)
+		return -1;
+
+	memset(addr, 0, sizeof(*addr));
+	// numeric addresses only: a name lookup would block every link
+	if (evutil_parse_sockaddr_port(text, (struct sockaddr *)addr, &size))
+		return -1;
+
+	in_port_t port = addr->ss_family == AF_INET6 ?
+				 ((struct sockaddr_in6 *)addr)->sin6_port :
+				 ((struct sockaddr_in *)addr)->sin_port;
+	if (!port)
+		return -1;
+
+	*len = size;
+	return 0;
+}
 
 static int mkdir_p(const char *path, mode_t mode)
 {
@@ -165,7 +213,8 @@ int pvx_helper_inject_unix_socket(struct pvx_link *link)
 	char ns_path[PATH_MAX];
 	struct sockaddr_un sun;
 
-	if (!path)
+	// without a consumer process the path would be taken on the host
+	if (!path || pid <= 0)
 		return -1;
 
 	// 1. Save current namespace
@@ -265,6 +314,76 @@ out:
 
 	return err ? err : fd;
 }
+
+// A socket stays in the namespace it was made in, so only socket() runs there
+int pvx_helper_netns_socket(int pid, unsigned long long start, int family)
+{
+	char ns_path[64];
+	int fd = -1;
+
+	// pid 0 would mean the host
+	if (pid <= 0 || !start)
+		return -1;
+
+	snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/net", pid);
+	int ns = open(ns_path, O_RDONLY | O_CLOEXEC);
+	if (ns < 0)
+		return -1;
+
+	// checked after the open, so the fd belongs to this process
+	if (pvx_helper_pid_start(pid) != start)
+		goto out;
+
+	if (setns(ns, CLONE_NEWNET) < 0) {
+		perror("setns net");
+		goto out;
+	}
+
+	fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		perror("socket");
+
+	if (setns(g_host_netns, CLONE_NEWNET) < 0) {
+		perror("setns net back");
+		exit(1);
+	}
+out:
+	close(ns);
+	return fd;
+}
+
+int pvx_helper_inject_tcp_socket(struct pvx_link *link)
+{
+	int family = link->consumer_addr.ss_family;
+	int on = 1;
+
+	int fd = pvx_helper_netns_socket(link->consumer_pid,
+					 link->consumer_start, family);
+	if (fd < 0)
+		return -1;
+
+	// sessions of an earlier listener may still hold the port
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	// accepted sockets inherit it: streamed answers are many small writes
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+	if (family == AF_INET6)
+		setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on));
+
+	if (bind(fd, (struct sockaddr *)&link->consumer_addr,
+		 link->consumer_addr_len) < 0 ||
+	    listen(fd, PVX_TCP_BACKLOG) < 0) {
+		int err = errno;
+
+		close(fd);
+		errno = err;
+		return err == EADDRINUSE || err == EADDRNOTAVAIL ?
+			       PVX_ERR_ADDR :
+			       -1;
+	}
+
+	return fd;
+}
+
 int pvx_helper_inject_devnode(const char *target_path, int consumer_pid,
 			      const char *source_path, int provider_pid)
 {

@@ -119,6 +119,10 @@ Local experience tests exercise Pantavisor features that operate without any clo
 | `local/xconnect/many-links` | With 71 links the graph is longer than one read of the control socket, and every socket appears in the consumer and leaves with the provider | ✓ |
 | `local/xconnect/class-links` | A consumer accepts a class: the link to a provider added later appears without restarting it, leaves while the provider is stopped, is back after a consumer restart and is removed with the provider | ✓ |
 | `local/xconnect/class-links-rules` | Two providers of one class give two sockets, the consumer's own requirement wins, and a service name exported twice, a wrong-typed class and other unusual values give no link without failing the revision | ✓ |
+| `local/xconnect/tcp-links` | Containers with loopback only are linked over TCP and Unix socket ends (tcp to tcp, tcp to unix, unix to tcp, raw), with caller identity on `rest`, and a large transfer to a slow reader arrives whole without growing `pv-xconnect`; on raw links the end of one side reaches the other | ✓ |
+| `local/xconnect/tcp-links-streams` | CONNECT through a `rest` link to a proxy on a Unix socket, large HTTP bodies to a slow reader, protocol upgrades, streamed lines IPv6 loopback pass through links with TCP ends, a provider address that does not answer is given up, and a link serves 256 connections at once | ✓ |
+| `local/xconnect/tcp-links-restart` | A link with TCP ends works again after its consumer or provider restarts without restarting the other side, and answers `503` or resets while the provider is stopped | ✓ |
+| `local/xconnect/tcp-links-rules` | A taken port and bad address forms give no link and one log line, loopback is up in a container with an empty network, and listeners close with their link or consumer | ✓ |
 | `local/xconnect/dbus` | D-Bus (Policy mediation) | |
 | `local/xconnect/drm` | DRM (Graphics node injection) | |
 | `local/xconnect/wayland` | Wayland (Isolated UI rendering) | |
