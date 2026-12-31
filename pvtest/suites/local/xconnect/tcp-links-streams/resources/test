@@ -1,0 +1,90 @@
+#!/bin/sh
+#
+# What passes through xconnect links with TCP ends.
+#
+# pv-example-tcp-server and pv-example-tcp-client have no network but their
+# loopback. The client uses these links:
+#   127.0.0.1:4000  "tcp-api", rest, the HTTP server
+#   127.0.0.1:4003  "egress-proxy", rest, a CONNECT proxy on a unix socket
+#   127.0.0.1:4004  "tcp-stream", raw, the HTTP server
+#   [::1]:4006      "tcp6-api", rest, the HTTP server on [::1]:8083
+#   127.0.0.1:4001  "tcp-raw", raw, sends every byte back
+#   127.0.0.1:4007  "tcp-stuck", raw, a provider address that never answers
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+client=pv-example-tcp-client
+
+ccurl() {
+	pventer -c "$client" curl -s -m 5 "$@" 2>&1
+}
+
+tcpclient() {
+	pventer -c "$client" /usr/bin/pv-tcp-client "$@" | tr -d '\r'
+}
+
+answer() {
+	grep -o '"via": "[a-z0-9]*", "role": "[^"]*", "client": "[^"]*", "request": [0-9]*'
+}
+
+wait_for_answer() {
+	i=0
+	while [ $i -lt 60 ]; do
+		ccurl "$@" | grep -q '"via"' && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: no answer through $*" >&2
+	exit 1
+}
+
+# Peak memory of pv-xconnect in KiB
+xconnect_peak() {
+	pv_exec sh -c 'grep VmHWM /proc/$(pidof pv-xconnect)/status' | grep -o '[0-9]*'
+}
+
+memory_check() {
+	after=$(xconnect_peak)
+	echo "pv-xconnect peak memory before $before KiB, after $after KiB" >&2
+	echo "pv-xconnect grew by less than 16 MiB: $([ -n "$before" ] && [ $((after - before)) -lt 16384 ] && echo yes || echo no)"
+}
+
+wait_for_answer http://127.0.0.1:4000/
+wait_for_answer http://127.0.0.1:4004/
+wait_for_answer -p -x http://127.0.0.1:4003 http://api.example:8080/
+
+echo "== CONNECT through a rest link, from a tcp port to a unix socket =="
+tcpclient proxy 4003 8
+echo "== an HTTP request through that proxy =="
+ccurl -p -x http://127.0.0.1:4003 http://api.example:8080/ | answer
+
+# both sides read late, so pv-xconnect has to make the sender wait
+echo "== rest, large bodies and a slow reader =="
+before=$(xconnect_peak)
+tcpclient download 4000 48
+tcpclient upload 4000 48
+memory_check
+
+echo "== protocol upgrade through rest =="
+tcpclient upgrade 4000
+echo "== protocol upgrade through raw =="
+tcpclient upgrade 4004
+
+echo "== a stream of 100 lines through raw =="
+tcpclient events 4004
+echo "== a stream of 100 lines through rest =="
+tcpclient events 4000
+
+echo "== IPv6 loopback, tcp to tcp =="
+ccurl -g "http://[::1]:4006/" | answer
+
+echo "== a provider address that does not answer =="
+tcpclient stuck 4007
+
+echo "== more connections than a link serves at once =="
+tcpclient crowd 4001 300
+log_root=$(pvcontrol conf ls | jq -r '.[] | select(.key == "PV_LOG_DIR") | .value')
+rev=$(pvcontrol devmeta ls | jq -r '.["pantavisor.revision"]')
+log="$(mktemp -d)/pantavisor.log"
+pv_fetch_file "${log_root%/}/$rev/pantavisor/pantavisor.log" "$log"
+echo "lines about the limit: $(grep -cF "link $client/tcp-raw has 256 connections open" "$log")"

@@ -1,0 +1,21 @@
+{
+	"#spec": "pv-test@1",
+	"description": "xconnect TCP ends: a taken port, bad address forms, loopback of an empty network, and listeners closed with their link or consumer",
+	"setup": {
+		"config": {
+			"env": "PV_CONTROL_REMOTE=0 PV_SECUREBOOT_MODE=disabled",
+			"usrmeta": ""
+		},
+		"containers": {
+			"tarballs": [
+				"../../common/tarballs/pv-example-tcp-server.pvrexport.tgz",
+				"../../common/tarballs/pv-example-tcp-client.pvrexport.tgz"
+			]
+		},
+		"self-claim": "false",
+		"commit-initial": "false"
+	},
+	"test-script": "resources/test",
+	"skip": "false",
+	"devices": ["appengine"]
+}

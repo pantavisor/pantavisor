@@ -1,0 +1,93 @@
+#!/bin/sh
+#
+# xconnect links with TCP ends.
+#
+# pv-example-tcp-server and pv-example-tcp-client have no network but their
+# loopback. The server serves HTTP on 127.0.0.1:8080 ("tcp-api", rest) and on a
+# unix socket ("uds-api", rest), and echoes bytes on 127.0.0.1:8081 ("tcp-raw",
+# raw). 127.0.0.1:8082 answers only after its caller stops sending
+# ("tcp-digest", raw), and "tcp-stream" is the server on 8080 again as a raw
+# service. The client reaches them through:
+#   127.0.0.1:4000                  tcp to tcp, rest
+#   127.0.0.1:4002                  tcp to unix, rest
+#   /run/pv/services/tcp-api.sock   unix to tcp, rest
+#   127.0.0.1:4001                  tcp to tcp, raw
+#   127.0.0.1:4004                  tcp-stream, tcp to tcp, raw
+#   127.0.0.1:4005                  tcp-digest, tcp to tcp, raw
+#   /run/pv/services/tcp-digest.sock  tcp-digest, unix to tcp, raw
+
+. "${PVTEST_LIBDIR:-/usr/share/pantavisor/pvtest}/utils"
+
+client=pv-example-tcp-client
+SOCK=/run/pv/services/tcp-api.sock
+CO="-s -m 5"
+
+ccurl() {
+	pventer -c "$client" curl $CO "$@" 2>&1
+}
+
+# The answer without the value that changes with every server start
+answer() {
+	grep -o '"via": "[a-z]*", "role": "[^"]*", "client": "[^"]*", "request": [0-9]*'
+}
+
+wait_for_answer() {
+	i=0
+	while [ $i -lt 60 ]; do
+		ccurl "$@" | grep -q '"via"' && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "ERROR: no answer through $*" >&2
+	exit 1
+}
+
+# Peak memory of pv-xconnect in KiB
+xconnect_peak() {
+	pv_exec sh -c 'grep VmHWM /proc/$(pidof pv-xconnect)/status' | grep -o '[0-9]*'
+}
+
+wait_for_answer http://127.0.0.1:4000/
+wait_for_answer http://127.0.0.1:4002/
+wait_for_answer --unix-socket "$SOCK" http://localhost/
+
+echo "== tcp to tcp =="
+ccurl http://127.0.0.1:4000/ | answer
+echo "== tcp to unix =="
+ccurl http://127.0.0.1:4002/ | answer
+echo "== unix to tcp =="
+ccurl --unix-socket "$SOCK" http://localhost/ | answer
+
+# pventer splits arguments on spaces, so the headers have none after the colon
+echo "== a forged X-PV-Client and X-PV-Role are replaced =="
+ccurl -H "X-PV-Client:forged" -H "X-PV-Role:admin" http://127.0.0.1:4000/ | answer
+echo "== two requests on one connection, the second forged =="
+ccurl http://127.0.0.1:4000/ --next $CO -H "X-PV-Client:forged" -H "X-PV-Role:admin" http://127.0.0.1:4000/ | answer
+
+echo "== raw =="
+pventer -c "$client" /usr/bin/pv-tcp-client echo 4001 8 | tr -d '\r'
+
+# the client reads late, so pv-xconnect has to make the server wait
+echo "== raw, more than pv-xconnect may hold =="
+before=$(xconnect_peak)
+pventer -c "$client" /usr/bin/pv-tcp-client echo 4001 48 | tr -d '\r'
+after=$(xconnect_peak)
+echo "pv-xconnect peak memory before $before KiB, after $after KiB" >&2
+echo "pv-xconnect grew by less than 16 MiB: $([ -n "$before" ] && [ $((after - before)) -lt 16384 ] && echo yes || echo no)"
+
+tcpclient() {
+	pventer -c "$client" /usr/bin/pv-tcp-client "$@" | tr -d '\r'
+}
+
+echo "== raw, the server closes to end its answer =="
+tcpclient no-length 4004
+echo "== raw, the client stops sending and reads the answer, tcp to tcp =="
+tcpclient digest 4005 8
+tcpclient halfclose 4001 8
+echo "== raw, the client stops sending and reads the answer, unix to tcp =="
+tcpclient digest /run/pv/services/tcp-digest.sock 8
+
+echo "== links of the client =="
+pvcontrol graph ls | tr -d '\r' \
+	| jq -M -c --arg c "$client" '[.[] | select(.consumer == $c) | {name, type, role, target, socket}]
+		| sort_by(.target) | .[]'
