@@ -259,6 +259,38 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 	return link;
 }
 
+static void swap_string(char **a, char **b)
+{
+	char *tmp = *a;
+
+	*a = *b;
+	*b = tmp;
+}
+
+// The listener of a unix or rest link does not depend on the provider
+static bool keeps_listener(const struct pvx_link *link)
+{
+	return !strcmp(link->plugin->type, "unix") ||
+	       !strcmp(link->plugin->type, "rest");
+}
+
+static bool update_provider(struct pvx_link *link, struct pvx_link *now)
+{
+	if (link->plugin != now->plugin || !keeps_listener(link))
+		return false;
+
+	printf("Provider of link %s/%s changed (pid %d->%d)\n", link->consumer,
+	       link->name, link->provider_pid, now->provider_pid);
+	link->provider_pid = now->provider_pid;
+	link->provider_start = pvx_helper_pid_start(now->provider_pid);
+	// its new services.json may name another socket
+	swap_string(&link->provider_socket, &now->provider_socket);
+	swap_string(&link->role, &now->role);
+	link->provider_addr = now->provider_addr;
+	link->provider_addr_len = now->provider_addr_len;
+	return true;
+}
+
 static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 {
 	char *type = pv_json_get_value_toplevel(json, "type", itok, obj_tokc);
@@ -352,8 +384,9 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 		bool cpid_changed =
 			link->consumer_pid &&
 			link->consumer_pid != existing->consumer_pid;
+		// a listener that stays also notes that its provider stopped
 		bool ppid_changed =
-			link->provider_pid &&
+			(link->provider_pid || keeps_listener(existing)) &&
 			link->provider_pid != existing->provider_pid;
 		if (!cpid_changed && !ppid_changed) {
 			// the link stays, but must forget a provider that stopped
@@ -364,6 +397,11 @@ static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 			return;
 		}
 		g_unsettled = true;
+		if (!cpid_changed && update_provider(existing, link)) {
+			existing->seen = true;
+			pvx_link_free(link);
+			return;
+		}
 		printf("Re-establishing link %s/%s (target %s) after restart (consumer pid %d->%d, provider pid %d->%d)\n",
 		       link->consumer, link->name, link->consumer_socket,
 		       existing->consumer_pid, link->consumer_pid,
