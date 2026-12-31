@@ -118,7 +118,7 @@ static void pvx_link_free(struct pvx_link *link)
 static int parse_pid_field(const char *json, const char *key, jsmntok_t *tokv,
 			   int tokc)
 {
-	char *pid_str = pv_json_get_value(json, key, tokv, tokc);
+	char *pid_str = pv_json_get_value_toplevel(json, key, tokv, tokc);
 	if (!pid_str)
 		return 0;
 
@@ -136,18 +136,20 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 	if (!link)
 		return NULL;
 
-	link->consumer = pv_json_get_value(json, "consumer", itok, obj_tokc);
-	link->name = pv_json_get_value(json, "name", itok, obj_tokc);
-	link->type = pv_json_get_value(json, "type", itok, obj_tokc);
-	link->role = pv_json_get_value(json, "role", itok, obj_tokc);
+	link->consumer =
+		pv_json_get_value_toplevel(json, "consumer", itok, obj_tokc);
+	link->name = pv_json_get_value_toplevel(json, "name", itok, obj_tokc);
+	link->type = pv_json_get_value_toplevel(json, "type", itok, obj_tokc);
+	link->role = pv_json_get_value_toplevel(json, "role", itok, obj_tokc);
 	link->provider_socket =
-		pv_json_get_value(json, "socket", itok, obj_tokc);
-	link->interface = pv_json_get_value(json, "interface", itok, obj_tokc);
+		pv_json_get_value_toplevel(json, "socket", itok, obj_tokc);
+	link->interface =
+		pv_json_get_value_toplevel(json, "interface", itok, obj_tokc);
 
 	// Hosted system-bus links carry the role's resolved uid; the dbus plugin
 	// masquerades to it directly instead of an /etc/passwd lookup. Absent for
 	// legacy per-provider links, which keep the passwd path (uid stays -1).
-	char *uid_str = pv_json_get_value(json, "uid", itok, obj_tokc);
+	char *uid_str = pv_json_get_value_toplevel(json, "uid", itok, obj_tokc);
 	if (uid_str) {
 		char *uend;
 		long uval = strtol(uid_str, &uend, 10);
@@ -170,7 +172,8 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 	link->provider_pid =
 		parse_pid_field(json, "provider_pid", itok, obj_tokc);
 
-	char *target = pv_json_get_value(json, "target", itok, obj_tokc);
+	char *target =
+		pv_json_get_value_toplevel(json, "target", itok, obj_tokc);
 	if (target && target[0]) {
 		link->consumer_socket = strdup(target);
 	} else if (link->interface && link->interface[0]) {
@@ -189,7 +192,7 @@ static struct pvx_link *parse_link(const char *json, jsmntok_t *itok,
 
 static void reconcile_link(const char *json, jsmntok_t *itok, int obj_tokc)
 {
-	char *type = pv_json_get_value(json, "type", itok, obj_tokc);
+	char *type = pv_json_get_value_toplevel(json, "type", itok, obj_tokc);
 	if (!type)
 		return;
 
